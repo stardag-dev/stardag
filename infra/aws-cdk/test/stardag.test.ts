@@ -810,10 +810,14 @@ describe("Cost and sizing settings", () => {
   });
 
   test("dropping the NAT gateway does not renumber subnets or move the database", () => {
+    // Per logical id, so a swap of CIDRs between subnet groups (which would
+    // replace subnets) is caught, not only a change in the set of CIDRs.
     const cidrs = (t: Template) =>
-      Object.values(t.findResources("AWS::EC2::Subnet"))
-        .map((r: any) => r.Properties.CidrBlock)
-        .sort();
+      Object.fromEntries(
+        Object.entries(t.findResources("AWS::EC2::Subnet")).map(
+          ([id, r]: [string, any]) => [id, r.Properties.CidrBlock],
+        ),
+      );
     const dbSubnets = (t: Template) =>
       JSON.stringify(Object.values(t.findResources("AWS::RDS::DBSubnetGroup"))[0]);
     const withNat = synthWithEnv({}).foundation;
