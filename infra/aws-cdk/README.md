@@ -405,10 +405,17 @@ the synth instead of silently falling back to a default.
 ### Recommended low-cost profile
 
 For a small or mostly idle deployment (evaluation, demos, a team with light
-usage), most of the default shape's cost is fixed hourly charges rather than
-usage: the database's capacity floor, the NAT gateway and its public IP, the
-API task, the load balancer and Container Insights. This profile removes or
-shrinks all of them except the load balancer:
+usage), most of the cost is fixed hourly charges rather than usage: the
+database's capacity floor, the NAT gateway and its public IP, the load
+balancer and Container Insights. This profile removes the NAT gateway and
+Container Insights and lets the database scale to zero. The load balancer
+stays.
+
+The profile sizes the API task at 0.5 vCPU / 1 GB, which is twice the
+CDK's default task size (0.25 vCPU / 512 MB). A single 0.25 vCPU task can
+saturate during SDK build bursts, so 0.5 vCPU is a safer floor for one task
+with no scale-out. Use the default size if you know your traffic is very
+light, or raise it for heavier SDK traffic.
 
 ```bash
 STARDAG_API_CPU=512
@@ -433,8 +440,9 @@ Trade-offs:
 - **Public IPs on the API task.** Without a NAT gateway the task needs a
   public IP to reach the image registry and AWS APIs. Inbound traffic is
   still accepted only from the load balancer's security group.
-- **No headroom for bursts.** One small task with no scale-out suits light
-  usage; raise the CPU and the autoscaling maximum for heavier SDK traffic.
+- **No headroom for bursts.** One task with no scale-out
+  (`STARDAG_API_AUTOSCALE_MAX=1`) suits light usage; raise the CPU and the
+  autoscaling maximum for heavier SDK traffic.
 - **Idle sessions are closed after the timeout**, including interactive
   `psql` sessions through a bastion. The API reconnects on its own.
 - **Anything that keeps calling the API keeps the database awake**, e.g. a
