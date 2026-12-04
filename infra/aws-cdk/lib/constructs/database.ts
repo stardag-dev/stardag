@@ -94,10 +94,22 @@ export class StardagDatabase extends Construct {
     }
     if (
       idleSessionTimeoutSeconds !== undefined &&
-      (!Number.isInteger(idleSessionTimeoutSeconds) || idleSessionTimeoutSeconds < 1)
+      (!Number.isInteger(idleSessionTimeoutSeconds) ||
+        idleSessionTimeoutSeconds < 1 ||
+        // The parameter is a 32-bit int of milliseconds.
+        idleSessionTimeoutSeconds > 2147483)
     ) {
       throw new Error(
-        `idleSessionTimeoutSeconds (${idleSessionTimeoutSeconds}) must be a positive integer`,
+        `idleSessionTimeoutSeconds (${idleSessionTimeoutSeconds}) must be an integer from 1 to 2147483`,
+      );
+    }
+    if (minCapacity === 0 && idleSessionTimeoutSeconds === undefined) {
+      cdk.Annotations.of(this).addWarningV2(
+        "@stardag/database:minCapacityZeroWithoutIdleTimeout",
+        "minCapacity is 0 but no idle session timeout is set: a client " +
+          "connection pool that keeps idle connections open (as the API's " +
+          "does) prevents the database from ever pausing. Set " +
+          "STARDAG_DB_IDLE_SESSION_TIMEOUT_SECONDS.",
       );
     }
 

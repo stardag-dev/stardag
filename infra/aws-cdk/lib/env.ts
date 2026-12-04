@@ -11,7 +11,8 @@
 
 export function numEnv(key: string, defaultValue: number): number {
   const raw = process.env[key];
-  if (raw === undefined || raw === "") return defaultValue;
+  // Number("  ") is 0, so a whitespace-only value would silently mean 0.
+  if (raw === undefined || raw.trim() === "") return defaultValue;
   const n = Number(raw);
   if (!Number.isFinite(n)) {
     throw new Error(

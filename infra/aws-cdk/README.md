@@ -417,9 +417,14 @@ STARDAG_API_AUTOSCALE_MAX=1
 STARDAG_DB_MIN_ACU=0
 STARDAG_DB_AUTO_PAUSE_MINUTES=15
 STARDAG_DB_IDLE_SESSION_TIMEOUT_SECONDS=300
+STARDAG_API_PUBLIC_SUBNETS=true
 STARDAG_NAT_GATEWAYS=0
 STARDAG_CONTAINER_INSIGHTS=false
 ```
+
+(`STARDAG_API_PUBLIC_SUBNETS=true` is implied by `STARDAG_NAT_GATEWAYS=0`,
+but set it explicitly: the two-deploy order below needs it while the NAT
+gateway still exists.)
 
 Trade-offs:
 
@@ -430,14 +435,40 @@ Trade-offs:
   still accepted only from the load balancer's security group.
 - **No headroom for bursts.** One small task with no scale-out suits light
   usage; raise the CPU and the autoscaling maximum for heavier SDK traffic.
+- **Idle sessions are closed after the timeout**, including interactive
+  `psql` sessions through a bastion. The API reconnects on its own.
+- **Anything that keeps calling the API keeps the database awake**, e.g. a
+  client polling for build status. Pausing only saves money when the
+  deployment is actually idle.
 
 **Applying it to an existing deployment takes two deploys**, so the API never
-loses outbound access. First deploy everything except `STARDAG_NAT_GATEWAYS=0`:
-the API moves to the public subnets (it can already do without the NAT
-gateway), and the database settings take effect. Then add
-`STARDAG_NAT_GATEWAYS=0` and deploy again to remove the NAT gateway. Neither
-deploy replaces a subnet or the database. Moving back works the same way in
-reverse: restore the NAT gateway first.
+loses outbound access:
+
+1. Deploy everything except `STARDAG_NAT_GATEWAYS=0`, with
+   `STARDAG_API_PUBLIC_SUBNETS=true`. The API moves to the public subnets
+   while the NAT gateway still exists, and the database settings take
+   effect. (Without `STARDAG_API_PUBLIC_SUBNETS=true` the API would stay
+   private until step 2, and lose outbound access between the NAT
+   gateway's removal and the API's rollout.)
+2. Add `STARDAG_NAT_GATEWAYS=0` and deploy again. Only the NAT gateway, its
+   IP and the private subnets' default routes go; the API stack does not
+   change.
+
+Neither deploy replaces a subnet or the database. Moving back works in
+reverse: restore the NAT gateway first, then the private placement.
+
+After step 1, check two things on the database:
+
+- **The writer's new parameter group must be applied.** RDS applies a newly
+  associated DB parameter group only after a reboot. If
+  `aws rds describe-db-instances` shows the writer's parameter group as
+  `pending-reboot`, reboot the writer (`aws rds reboot-db-instance`; about a
+  minute of downtime). Until then `idle_session_timeout` is not in effect
+  and the database never pauses.
+- **Minimum capacity 0 needs a recent engine.** Aurora PostgreSQL supports
+  0 ACU from 16.3 (and 15.7, 14.12, 13.15). On an older engine, or an
+  instance that has not been restarted since a minor upgrade, the update
+  fails and CloudFormation rolls it back; upgrade the engine first.
 
 `scripts/run-migrations.sh` runs its one-off task with the API service's own
 network configuration, so it follows the API wherever it runs.
