@@ -4,7 +4,7 @@ import * as ecr from "aws-cdk-lib/aws-ecr";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import { Construct } from "constructs";
 import { StardagConfig } from "./config";
-import { numEnv } from "./env";
+import { intEnv, numEnv } from "./env";
 import { StardagVpc } from "./constructs/vpc";
 import { StardagDatabase } from "./constructs/database";
 import { StardagCognito } from "./constructs/cognito";
@@ -28,6 +28,8 @@ export interface FoundationStackProps extends cdk.StackProps {
 export class FoundationStack extends cdk.Stack {
   // Networking
   public readonly vpc: ec2.IVpc;
+  /** NAT gateways in the VPC; 0 means private subnets have no egress. */
+  public readonly natGateways: number;
 
   // Database
   public readonly dbClusterEndpoint: string;
@@ -59,11 +61,25 @@ export class FoundationStack extends cdk.Stack {
     // =============================================================
     // VPC
     // =============================================================
+    // STARDAG_NAT_GATEWAYS=0 removes the NAT gateway (the largest fixed
+    // network cost); the API then runs in the public subnets, see
+    // api-stack.ts and README "Cost and sizing settings".
     const vpcConstruct = new StardagVpc(this, "Vpc", {
       maxAzs: 2,
-      natGateways: 1,
+      natGateways: intEnv("STARDAG_NAT_GATEWAYS", 1),
     });
     this.vpc = vpcConstruct.vpc;
+    this.natGateways = vpcConstruct.natGateways;
+
+    // Keep exporting the "Private" group's subnet ids whether or not the
+    // API stack currently uses them. Otherwise moving the API task between
+    // subnet groups drops these exports while the deployed API stack still
+    // imports them, and CloudFormation refuses the foundation update.
+    for (const subnet of this.vpc.selectSubnets({
+      subnetGroupName: StardagVpc.PRIVATE_GROUP_NAME,
+    }).subnets) {
+      this.exportValue(subnet.subnetId);
+    }
 
     // =============================================================
     // Database
@@ -76,11 +92,19 @@ export class FoundationStack extends cdk.Stack {
           `STARDAG_DB_MIN_ACU (${dbMinAcu})`,
       );
     }
+    const rawAutoPause = process.env.STARDAG_DB_AUTO_PAUSE_MINUTES?.trim();
+    const rawIdleTimeout = process.env.STARDAG_DB_IDLE_SESSION_TIMEOUT_SECONDS?.trim();
     const database = new StardagDatabase(this, "Database", {
       vpc: this.vpc,
       databaseName: "stardag",
       minCapacity: dbMinAcu,
       maxCapacity: dbMaxAcu,
+      autoPauseMinutes: rawAutoPause
+        ? intEnv("STARDAG_DB_AUTO_PAUSE_MINUTES", 0)
+        : undefined,
+      idleSessionTimeoutSeconds: rawIdleTimeout
+        ? intEnv("STARDAG_DB_IDLE_SESSION_TIMEOUT_SECONDS", 0)
+        : undefined,
     });
 
     this.dbClusterEndpoint = database.cluster.clusterEndpoint.hostname;
