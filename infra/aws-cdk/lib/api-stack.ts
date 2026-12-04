@@ -11,7 +11,7 @@ import * as route53 from "aws-cdk-lib/aws-route53";
 import * as route53_targets from "aws-cdk-lib/aws-route53-targets";
 import { Construct } from "constructs";
 import { StardagConfig } from "./config";
-import { intEnv } from "./env";
+import { boolEnv, intEnv } from "./env";
 import { FoundationStack } from "./foundation-stack";
 
 export interface ApiStackProps extends cdk.StackProps {
@@ -104,6 +104,24 @@ export class ApiStack extends cdk.Stack {
           `STARDAG_API_AUTOSCALE_MIN (${apiAutoscaleMin})`,
       );
     }
+    // Where the API task runs. Private subnets (the default) reach the
+    // internet through the NAT gateway. Public subnets give the task a
+    // public IP instead; it still only accepts traffic from the load
+    // balancer (security group below). Without a NAT gateway, public is
+    // the only placement that can pull the image and reach AWS APIs.
+    const natGateways = foundation.natGateways;
+    const rawPublicSubnets = process.env.STARDAG_API_PUBLIC_SUBNETS;
+    const apiPublicSubnets = boolEnv("STARDAG_API_PUBLIC_SUBNETS", natGateways === 0);
+    if (natGateways === 0 && !apiPublicSubnets) {
+      throw new Error(
+        `STARDAG_API_PUBLIC_SUBNETS=${JSON.stringify(rawPublicSubnets)} needs a NAT ` +
+          `gateway, but STARDAG_NAT_GATEWAYS is 0: the API task would have no ` +
+          `outbound route. Unset it or set it to true.`,
+      );
+    }
+    // CloudWatch Container Insights: per-task metrics, billed as custom
+    // metrics. Useful under load; a fixed monthly cost on a small deployment.
+    const containerInsights = boolEnv("STARDAG_CONTAINER_INSIGHTS", true);
     const apiGunicornWorkers = process.env.STARDAG_API_GUNICORN_WORKERS;
     if (apiGunicornWorkers !== undefined) {
       const trimmed = apiGunicornWorkers.trim();
@@ -127,7 +145,9 @@ export class ApiStack extends cdk.Stack {
     this.cluster = new ecs.Cluster(this, "Cluster", {
       vpc: foundation.vpc,
       clusterName: "stardag",
-      containerInsightsV2: ecs.ContainerInsights.ENABLED,
+      containerInsightsV2: containerInsights
+        ? ecs.ContainerInsights.ENABLED
+        : ecs.ContainerInsights.DISABLED,
     });
 
     // =============================================================
@@ -323,10 +343,10 @@ export class ApiStack extends cdk.Stack {
         serviceName: "stardag-api",
 
         // Networking
-        assignPublicIp: false,
-        taskSubnets: {
-          subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS,
-        },
+        assignPublicIp: apiPublicSubnets,
+        taskSubnets: apiPublicSubnets
+          ? { subnetType: ec2.SubnetType.PUBLIC }
+          : { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
         securityGroups: [this.securityGroup],
 
         // Load balancer settings

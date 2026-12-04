@@ -17,10 +17,36 @@ export interface StardagDatabaseProps {
   databaseName?: string;
 
   /**
-   * Minimum ACU for Aurora Serverless v2
-   * @default 0.5 (minimum possible)
+   * Minimum ACU for Aurora Serverless v2. 0 lets the instance pause when
+   * no client is connected (see autoPauseMinutes); the next connection
+   * then waits for it to resume (about 15 s).
+   * @default 0.5
    */
   minCapacity?: number;
+
+  /**
+   * With minCapacity 0: minutes without connections before the instance
+   * pauses (AWS allows 5 to 1440). Ignored otherwise.
+   * @default AWS default (5 minutes)
+   */
+  autoPauseMinutes?: number;
+
+  /**
+   * Postgres `idle_session_timeout`, in seconds: the server closes client
+   * sessions idle (outside a transaction) for longer. Set it when using
+   * minCapacity 0, since a connection pool that keeps idle connections
+   * open otherwise prevents the instance from ever pausing. Creates a DB
+   * (instance) parameter group for the writer, since this parameter is
+   * instance-level in Aurora PostgreSQL; unset keeps the engine default.
+   * @default unset (no timeout, default parameter group)
+   */
+  idleSessionTimeoutSeconds?: number;
+
+  /**
+   * Name of the VPC subnet group to place the database in.
+   * @default "Isolated"
+   */
+  subnetGroupName?: string;
 
   /**
    * Maximum ACU for Aurora Serverless v2
@@ -39,7 +65,41 @@ export class StardagDatabase extends Construct {
   constructor(scope: Construct, id: string, props: StardagDatabaseProps) {
     super(scope, id);
 
-    const { vpc, databaseName = "stardag", minCapacity = 0.5, maxCapacity = 4 } = props;
+    const {
+      vpc,
+      databaseName = "stardag",
+      minCapacity = 0.5,
+      maxCapacity = 4,
+      autoPauseMinutes,
+      idleSessionTimeoutSeconds,
+      subnetGroupName = "Isolated",
+    } = props;
+
+    if (autoPauseMinutes !== undefined) {
+      if (minCapacity !== 0) {
+        throw new Error(
+          `autoPauseMinutes (${autoPauseMinutes}) only applies with minCapacity 0 ` +
+            `(got ${minCapacity})`,
+        );
+      }
+      if (
+        !Number.isInteger(autoPauseMinutes) ||
+        autoPauseMinutes < 5 ||
+        autoPauseMinutes > 1440
+      ) {
+        throw new Error(
+          `autoPauseMinutes (${autoPauseMinutes}) must be an integer from 5 to 1440`,
+        );
+      }
+    }
+    if (
+      idleSessionTimeoutSeconds !== undefined &&
+      (!Number.isInteger(idleSessionTimeoutSeconds) || idleSessionTimeoutSeconds < 1)
+    ) {
+      throw new Error(
+        `idleSessionTimeoutSeconds (${idleSessionTimeoutSeconds}) must be a positive integer`,
+      );
+    }
 
     // Security group for the database
     this.securityGroup = new ec2.SecurityGroup(this, "DbSecurityGroup", {
@@ -85,24 +145,43 @@ export class StardagDatabase extends Construct {
     });
 
     // Create Aurora Serverless v2 cluster
+    const engine = rds.DatabaseClusterEngine.auroraPostgres({
+      version: rds.AuroraPostgresEngineVersion.VER_16_4,
+    });
+    const parameterGroup =
+      idleSessionTimeoutSeconds !== undefined
+        ? new rds.ParameterGroup(this, "InstanceParameters", {
+            engine,
+            description: "Stardag Aurora instance parameters",
+            parameters: {
+              // Postgres takes milliseconds.
+              idle_session_timeout: String(idleSessionTimeoutSeconds * 1000),
+            },
+          })
+        : undefined;
+
     this.cluster = new rds.DatabaseCluster(this, "Cluster", {
-      engine: rds.DatabaseClusterEngine.auroraPostgres({
-        version: rds.AuroraPostgresEngineVersion.VER_16_4,
-      }),
+      engine,
 
       credentials: rds.Credentials.fromSecret(this.adminSecret),
       defaultDatabaseName: databaseName,
 
       serverlessV2MinCapacity: minCapacity,
       serverlessV2MaxCapacity: maxCapacity,
+      ...(autoPauseMinutes !== undefined
+        ? { serverlessV2AutoPauseDuration: cdk.Duration.minutes(autoPauseMinutes) }
+        : {}),
 
       writer: rds.ClusterInstance.serverlessV2("Writer", {
         publiclyAccessible: false,
+        ...(parameterGroup ? { parameterGroup } : {}),
       }),
 
       vpc,
+      // By group name, not type: with no NAT gateways the VPC has two
+      // isolated groups, and a type selection would take both.
       vpcSubnets: {
-        subnetType: ec2.SubnetType.PRIVATE_ISOLATED,
+        subnetGroupName,
       },
       securityGroups: [this.securityGroup],
 

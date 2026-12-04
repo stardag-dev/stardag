@@ -4,6 +4,26 @@ All notable changes to the Stardag project (SDK, Registry API, and UI).
 
 For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
+## [Unreleased]
+
+### Infrastructure (AWS CDK)
+
+- **New: settings for the infrastructure's main fixed costs** (STA-190), as
+  environment variables next to the existing sizing settings. Every default
+  keeps the current shape, so a redeploy without them changes nothing.
+  `STARDAG_NAT_GATEWAYS` (0 removes the NAT gateway),
+  `STARDAG_API_PUBLIC_SUBNETS` (run the API task in the public subnets with a
+  public IP; its security group still admits only the load balancer),
+  `STARDAG_CONTAINER_INSIGHTS`, and for Aurora Serverless v2 scale-to-zero
+  `STARDAG_DB_AUTO_PAUSE_MINUTES` (with `STARDAG_DB_MIN_ACU=0`) and
+  `STARDAG_DB_IDLE_SESSION_TIMEOUT_SECONDS`. The infra README documents all
+  of them and a recommended low-cost profile for small or mostly idle
+  deployments, with its trade-offs and the two-deploy order for applying it
+  to an existing deployment.
+- **`scripts/run-migrations.sh` runs its task with the API service's own
+  network configuration** instead of looking up a private subnet, so it
+  follows the API wherever it runs.
+
 ## [0.31.0] — 2026-11-28
 
 SDK `0.31.0` and server `server-v0.10.0`: large DAGs, discovered faster and

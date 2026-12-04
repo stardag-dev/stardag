@@ -30,3 +30,19 @@ export function intEnv(key: string, defaultValue: number): number {
   }
   return n;
 }
+
+/**
+ * Parse a boolean knob. Accepts true/false/1/0 (case-insensitive); anything
+ * else throws, so a typo like `=ture` fails the synth instead of silently
+ * falling back to the default.
+ */
+export function boolEnv(key: string, defaultValue: boolean): boolean {
+  const raw = process.env[key];
+  if (raw === undefined || raw.trim() === "") return defaultValue;
+  const v = raw.trim().toLowerCase();
+  if (v === "true" || v === "1") return true;
+  if (v === "false" || v === "0") return false;
+  throw new Error(
+    `Environment variable ${key}=${JSON.stringify(raw)} must be true/false/1/0`,
+  );
+}

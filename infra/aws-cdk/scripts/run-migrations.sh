@@ -82,28 +82,26 @@ TASK_DEF_ARN=$($AWS_CMD ecs describe-services \
 
 echo "Task Definition: $TASK_DEF_ARN"
 
-# Get VPC and subnet info for the task
-VPC_ID=$($AWS_CMD ec2 describe-vpcs \
-    --filters "Name=tag:Name,Values=*Stardag*" \
-    --query "Vpcs[0].VpcId" \
-    --output text \
-    --region $AWS_REGION)
+# Run the task with the API service's own network configuration (subnets,
+# security groups, public IP). It needs the same reach as the API: the image
+# registry, Secrets Manager and the database. Copying the service keeps the
+# two in step whether the API runs in private subnets behind a NAT gateway
+# or in public subnets (STARDAG_API_PUBLIC_SUBNETS / STARDAG_NAT_GATEWAYS=0).
+NETWORK_CONFIG=$($AWS_CMD ecs describe-services \
+    --cluster $CLUSTER_NAME \
+    --services stardag-api \
+    --query "services[0].networkConfiguration.awsvpcConfiguration" \
+    --output json \
+    --region $AWS_REGION | python3 -c "
+import json, sys
+c = json.load(sys.stdin)
+if not c or not c.get('subnets'):
+    sys.exit('ERROR: could not read the stardag-api service network configuration')
+print('awsvpcConfiguration={subnets=[%s],securityGroups=[%s],assignPublicIp=%s}' % (
+    ','.join(c['subnets']), ','.join(c['securityGroups']), c.get('assignPublicIp', 'DISABLED')))
+")
 
-SUBNET_ID=$($AWS_CMD ec2 describe-subnets \
-    --filters "Name=vpc-id,Values=$VPC_ID" "Name=tag:aws-cdk:subnet-type,Values=Private" \
-    --query "Subnets[0].SubnetId" \
-    --output text \
-    --region $AWS_REGION)
-
-SECURITY_GROUP=$($AWS_CMD ec2 describe-security-groups \
-    --filters "Name=vpc-id,Values=$VPC_ID" "Name=description,Values=*Stardag API*" \
-    --query "SecurityGroups[0].GroupId" \
-    --output text \
-    --region $AWS_REGION)
-
-echo "VPC: $VPC_ID"
-echo "Subnet: $SUBNET_ID"
-echo "Security Group: $SECURITY_GROUP"
+echo "Network: $NETWORK_CONFIG"
 echo ""
 
 # Run migrations as a one-off ECS task with admin credentials
@@ -155,7 +153,7 @@ TASK_RUN_RESULT=$($AWS_CMD ecs run-task \
     --cluster $CLUSTER_NAME \
     --task-definition $TASK_DEF_ARN \
     --launch-type FARGATE \
-    --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_ID],securityGroups=[$SECURITY_GROUP],assignPublicIp=DISABLED}" \
+    --network-configuration "$NETWORK_CONFIG" \
     --overrides "file://$OVERRIDES_FILE" \
     --region $AWS_REGION \
     --output json)

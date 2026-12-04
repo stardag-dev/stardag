@@ -667,3 +667,180 @@ describe("FrontendStack same-origin API proxy (apiProxy)", () => {
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// Cost and sizing settings (STARDAG_NAT_GATEWAYS, STARDAG_API_PUBLIC_SUBNETS,
+// STARDAG_CONTAINER_INSIGHTS, STARDAG_DB_*). Defaults keep the historical
+// shape; the low-cost profile drops the NAT gateway, runs the API in the
+// public subnets and lets the database pause.
+// ---------------------------------------------------------------------------
+
+const COST_ENV_KEYS = [
+  "STARDAG_NAT_GATEWAYS",
+  "STARDAG_API_PUBLIC_SUBNETS",
+  "STARDAG_CONTAINER_INSIGHTS",
+  "STARDAG_DB_MIN_ACU",
+  "STARDAG_DB_AUTO_PAUSE_MINUTES",
+  "STARDAG_DB_IDLE_SESSION_TIMEOUT_SECONDS",
+];
+
+function synthWithEnv(vars: Record<string, string>): {
+  foundation: Template;
+  api: Template;
+} {
+  const saved: Record<string, string | undefined> = {};
+  for (const k of COST_ENV_KEYS) {
+    saved[k] = process.env[k];
+    delete process.env[k];
+  }
+  Object.assign(process.env, vars);
+  try {
+    const app = new cdk.App();
+    const env = {
+      account: mockConfig.awsAccountId,
+      region: mockConfig.awsRegion,
+    };
+    const foundation = new FoundationStack(app, "Foundation", {
+      env,
+      config: mockConfig,
+    });
+    const api = new ApiStack(app, "Api", { env, config: mockConfig, foundation });
+    return {
+      foundation: Template.fromStack(foundation),
+      api: Template.fromStack(api),
+    };
+  } finally {
+    for (const k of COST_ENV_KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+}
+
+function apiServiceNetwork(api: Template): any {
+  const services = api.findResources("AWS::ECS::Service");
+  return Object.values(services)[0].Properties.NetworkConfiguration.AwsvpcConfiguration;
+}
+
+function subnetExportNames(foundation: Template): string[] {
+  return Object.values(foundation.toJSON().Outputs ?? {})
+    .map((o: any) => o.Export?.Name as string | undefined)
+    .filter((n): n is string => !!n && /PrivateSubnet\dSubnet/.test(n));
+}
+
+describe("Cost and sizing settings", () => {
+  test("defaults: one NAT gateway, API in private subnets, Container Insights on, no auto-pause", () => {
+    const { foundation, api } = synthWithEnv({});
+    foundation.resourceCountIs("AWS::EC2::NatGateway", 1);
+    foundation.resourceCountIs("AWS::RDS::DBParameterGroup", 0);
+    foundation.hasResourceProperties("AWS::RDS::DBCluster", {
+      ServerlessV2ScalingConfiguration: { MinCapacity: 0.5, MaxCapacity: 4 },
+    });
+    expect(apiServiceNetwork(api).AssignPublicIp).toBe("DISABLED");
+    api.hasResourceProperties("AWS::ECS::Cluster", {
+      ClusterSettings: [{ Name: "containerInsights", Value: "enabled" }],
+    });
+  });
+
+  test("low-cost profile: no NAT gateway, API in public subnets with a public IP, Container Insights off", () => {
+    const { foundation, api } = synthWithEnv({
+      STARDAG_NAT_GATEWAYS: "0",
+      STARDAG_CONTAINER_INSIGHTS: "false",
+    });
+    foundation.resourceCountIs("AWS::EC2::NatGateway", 0);
+    expect(apiServiceNetwork(api).AssignPublicIp).toBe("ENABLED");
+    api.hasResourceProperties("AWS::ECS::Cluster", {
+      ClusterSettings: [{ Name: "containerInsights", Value: "disabled" }],
+    });
+  });
+
+  test("the API task only admits the load balancer, wherever it runs", () => {
+    const { api } = synthWithEnv({ STARDAG_NAT_GATEWAYS: "0" });
+    const ingress = Object.values(
+      api.findResources("AWS::EC2::SecurityGroupIngress"),
+    ).filter(
+      (r: any) =>
+        JSON.stringify(r.Properties.GroupId).includes("SecurityGroup") &&
+        !JSON.stringify(r.Properties.GroupId).includes("ImportValue"),
+    );
+    expect(ingress).toHaveLength(1);
+    expect(
+      JSON.stringify((ingress[0] as any).Properties.SourceSecurityGroupId),
+    ).toContain("ServiceLBSecurityGroup");
+    expect((ingress[0] as any).Properties.CidrIp).toBeUndefined();
+  });
+
+  test("the private subnet group keeps its exports whatever the API placement", () => {
+    // Removing them while a deployed API stack imports them would make
+    // CloudFormation refuse the foundation update.
+    const placements: Record<string, string>[] = [
+      {},
+      { STARDAG_API_PUBLIC_SUBNETS: "true" },
+      { STARDAG_NAT_GATEWAYS: "0" },
+    ];
+    const names = placements.map((v) =>
+      subnetExportNames(synthWithEnv(v).foundation).sort(),
+    );
+    expect(names[0]).toHaveLength(2);
+    expect(names[1]).toEqual(names[0]);
+    expect(names[2]).toEqual(names[0]);
+  });
+
+  test("dropping the NAT gateway does not renumber subnets or move the database", () => {
+    const cidrs = (t: Template) =>
+      Object.values(t.findResources("AWS::EC2::Subnet"))
+        .map((r: any) => r.Properties.CidrBlock)
+        .sort();
+    const dbSubnets = (t: Template) =>
+      JSON.stringify(Object.values(t.findResources("AWS::RDS::DBSubnetGroup"))[0]);
+    const withNat = synthWithEnv({}).foundation;
+    const withoutNat = synthWithEnv({ STARDAG_NAT_GATEWAYS: "0" }).foundation;
+    expect(cidrs(withoutNat)).toEqual(cidrs(withNat));
+    expect(dbSubnets(withoutNat)).toEqual(dbSubnets(withNat));
+  });
+
+  test("private placement without a NAT gateway is refused", () => {
+    expect(() =>
+      synthWithEnv({ STARDAG_NAT_GATEWAYS: "0", STARDAG_API_PUBLIC_SUBNETS: "false" }),
+    ).toThrow(/needs a NAT gateway/);
+  });
+
+  test("malformed boolean settings are refused", () => {
+    expect(() => synthWithEnv({ STARDAG_CONTAINER_INSIGHTS: "ture" })).toThrow(
+      /must be true\/false\/1\/0/,
+    );
+  });
+
+  test("database scale-to-zero: min 0 ACU, auto-pause, and an idle session timeout", () => {
+    const { foundation } = synthWithEnv({
+      STARDAG_DB_MIN_ACU: "0",
+      STARDAG_DB_AUTO_PAUSE_MINUTES: "15",
+      STARDAG_DB_IDLE_SESSION_TIMEOUT_SECONDS: "300",
+    });
+    foundation.hasResourceProperties("AWS::RDS::DBCluster", {
+      ServerlessV2ScalingConfiguration: {
+        MinCapacity: 0,
+        MaxCapacity: 4,
+        SecondsUntilAutoPause: 900,
+      },
+    });
+    foundation.hasResourceProperties("AWS::RDS::DBParameterGroup", {
+      Parameters: { idle_session_timeout: "300000" },
+    });
+    foundation.hasResourceProperties("AWS::RDS::DBInstance", {
+      DBParameterGroupName: Match.anyValue(),
+    });
+  });
+
+  test("auto-pause without min 0 ACU is refused", () => {
+    expect(() => synthWithEnv({ STARDAG_DB_AUTO_PAUSE_MINUTES: "15" })).toThrow(
+      /only applies with minCapacity 0/,
+    );
+  });
+
+  test("auto-pause outside AWS's 5-1440 minute range is refused", () => {
+    expect(() =>
+      synthWithEnv({ STARDAG_DB_MIN_ACU: "0", STARDAG_DB_AUTO_PAUSE_MINUTES: "2" }),
+    ).toThrow(/from 5 to 1440/);
+  });
+});

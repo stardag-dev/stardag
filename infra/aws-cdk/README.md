@@ -381,6 +381,67 @@ open registration (e.g. a hosted trial).
 > If neither is in place, treat the deployment as open-registration regardless
 > of the `COGNITO_ALLOW_SELF_SIGNUP` value.
 
+## Cost and sizing settings
+
+The infrastructure's size and its main fixed costs are set by environment
+variables in `.env.deploy`, read at synth time. Every default keeps the shape
+described above, so leaving them unset changes nothing. Malformed values fail
+the synth instead of silently falling back to a default.
+
+| Env var                                     | Default                                       | What it sets                                                                                                                                                                                                           |
+| ------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STARDAG_API_CPU`                           | `256`                                         | Fargate CPU units per API task (256 = 0.25 vCPU).                                                                                                                                                                      |
+| `STARDAG_API_MEMORY_MIB`                    | `512`                                         | Memory per API task. Must be a valid Fargate combination with the CPU.                                                                                                                                                 |
+| `STARDAG_API_DESIRED_COUNT`                 | `1`                                           | API tasks at deploy time.                                                                                                                                                                                              |
+| `STARDAG_API_AUTOSCALE_MIN` / `_MAX`        | desired count / `4`                           | CPU-based autoscaling range for the API service.                                                                                                                                                                       |
+| `STARDAG_API_GUNICORN_WORKERS`              | image default (2)                             | Worker processes per API task.                                                                                                                                                                                         |
+| `STARDAG_DB_MIN_ACU` / `STARDAG_DB_MAX_ACU` | `0.5` / `4`                                   | Aurora Serverless v2 capacity range. `0` as minimum lets the database pause when idle (next two rows).                                                                                                                 |
+| `STARDAG_DB_AUTO_PAUSE_MINUTES`             | AWS default (5)                               | With min `0`: minutes without connections before the database pauses (5-1440).                                                                                                                                         |
+| `STARDAG_DB_IDLE_SESSION_TIMEOUT_SECONDS`   | unset                                         | Postgres `idle_session_timeout` for the writer instance. Needed for pausing: the API's connection pool keeps idle connections open, and an open connection keeps the database awake. The API reconnects transparently. |
+| `STARDAG_NAT_GATEWAYS`                      | `1`                                           | NAT gateways (0 to the number of AZs). With `0`, the API runs in the public subnets (next row).                                                                                                                        |
+| `STARDAG_API_PUBLIC_SUBNETS`                | `false` (`true` when there is no NAT gateway) | Run the API task in the public subnets with a public IP instead of the private subnets behind the NAT gateway. Its security group still only admits the load balancer.                                                 |
+| `STARDAG_CONTAINER_INSIGHTS`                | `true`                                        | CloudWatch Container Insights for the ECS cluster (per-task metrics, billed as custom metrics).                                                                                                                        |
+
+### Recommended low-cost profile
+
+For a small or mostly idle deployment (evaluation, demos, a team with light
+usage), most of the default shape's cost is fixed hourly charges rather than
+usage: the database's capacity floor, the NAT gateway and its public IP, the
+API task, the load balancer and Container Insights. This profile removes or
+shrinks all of them except the load balancer:
+
+```bash
+STARDAG_API_CPU=512
+STARDAG_API_MEMORY_MIB=1024
+STARDAG_API_AUTOSCALE_MAX=1
+STARDAG_DB_MIN_ACU=0
+STARDAG_DB_AUTO_PAUSE_MINUTES=15
+STARDAG_DB_IDLE_SESSION_TIMEOUT_SECONDS=300
+STARDAG_NAT_GATEWAYS=0
+STARDAG_CONTAINER_INSIGHTS=false
+```
+
+Trade-offs:
+
+- **Cold start after idle.** A paused database takes about 15 seconds to
+  resume, so the first request after a quiet period is that much slower.
+- **Public IPs on the API task.** Without a NAT gateway the task needs a
+  public IP to reach the image registry and AWS APIs. Inbound traffic is
+  still accepted only from the load balancer's security group.
+- **No headroom for bursts.** One small task with no scale-out suits light
+  usage; raise the CPU and the autoscaling maximum for heavier SDK traffic.
+
+**Applying it to an existing deployment takes two deploys**, so the API never
+loses outbound access. First deploy everything except `STARDAG_NAT_GATEWAYS=0`:
+the API moves to the public subnets (it can already do without the NAT
+gateway), and the database settings take effect. Then add
+`STARDAG_NAT_GATEWAYS=0` and deploy again to remove the NAT gateway. Neither
+deploy replaces a subnet or the database. Moving back works the same way in
+reverse: restore the NAT gateway first.
+
+`scripts/run-migrations.sh` runs its one-off task with the API service's own
+network configuration, so it follows the API wherever it runs.
+
 ## CDK Commands
 
 ```bash
