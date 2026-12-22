@@ -109,6 +109,17 @@ def _active_modal_profile() -> str | None:
         return None
 
 
+def _running_locally() -> bool:
+    """False inside a Modal container; True otherwise, including when the
+    answer cannot be determined (the conservative side: skip)."""
+    try:
+        import modal
+
+        return modal.is_local()
+    except Exception:
+        return True
+
+
 def live_modal_guard(volume_name: str = DEFAULT_TEST_VOLUME) -> None:
     """Module-level guard for live-Modal test modules.
 
@@ -134,11 +145,17 @@ def live_modal_guard(volume_name: str = DEFAULT_TEST_VOLUME) -> None:
 
     expected_profile = os.environ.get("STARDAG_MODAL_TEST_PROFILE")
     expected_workspace_pin = os.environ.get("STARDAG_MODAL_TEST_WORKSPACE")
-    if not required and not (expected_profile or expected_workspace_pin):
+    if (
+        not required
+        and not (expected_profile or expected_workspace_pin)
+        and _running_locally()
+    ):
         # `auto` with nothing naming the intended workspace: a bare test run
         # on a developer machine, whose ambient Modal profile can be any
         # workspace at all. Skip before the credential check below, which
-        # would create a volume in it.
+        # would create a volume in it. Not inside a Modal container, which
+        # imports a live module to load its remote functions without the
+        # opt-in variables: the run that started it was already opted in.
         pytest.skip(
             "Live Modal tests skipped: set STARDAG_MODAL_TEST_PROFILE or "
             "STARDAG_MODAL_TEST_WORKSPACE to run them (or "

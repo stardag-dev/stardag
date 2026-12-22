@@ -264,3 +264,16 @@ class TestAutoModeNeedsAPin:
         with pytest.raises(AssertionError, match="stop here"):
             _live.live_modal_guard("a-volume")
         assert volume_spy == ["a-volume"]
+
+    def test_auto_without_a_pin_proceeds_inside_a_modal_container(
+        self, monkeypatch, volume_spy
+    ):
+        """A container imports a live module to load its remote functions,
+        without the opt-in variables; the run that started it opted in."""
+        monkeypatch.delenv("STARDAG_MODAL_LIVE_TESTS", raising=False)
+        monkeypatch.delenv("STARDAG_MODAL_TEST_WORKSPACE", raising=False)
+        monkeypatch.setattr(_live, "_running_locally", lambda: False)
+
+        with pytest.raises(AssertionError, match="stop here"):
+            _live.live_modal_guard("a-volume")
+        assert volume_spy == ["a-volume"]
