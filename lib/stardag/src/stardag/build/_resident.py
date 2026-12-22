@@ -29,6 +29,8 @@ from stardag._core.completed_reference import refuse_yielded_references
 from stardag._core.instance import SeenInstances, extend_path
 from stardag._core.task_ref import resolve_refs_aio
 from stardag.build._base import (
+    discovery_failure_summary,
+    raises_discovery_failure,
     references_only_summary,
     BuildContext,
     BuildExitStatus,
@@ -236,10 +238,16 @@ async def build_aio(
         # A completed task reference is checked, never sent as a root;
         # under the build's settings, as every other completion check.
         given = roots
-        seen = seen_with_reference_roots(roots)
-        roots = await drop_reference_roots_aio(
-            roots, max_concurrent=max_concurrent_discover
-        )
+        try:
+            seen = seen_with_reference_roots(roots)
+            roots = await drop_reference_roots_aio(
+                roots, max_concurrent=max_concurrent_discover
+            )
+        except Exception as e:
+            # A discovery failure, under the same policy as the walk's.
+            if raises_discovery_failure(fail_mode, raise_on_failure):
+                raise
+            return discovery_failure_summary(e)
         if given and not roots:
             return references_only_summary(given)
         engine = _ResidentEngine(

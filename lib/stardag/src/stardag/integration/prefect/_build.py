@@ -56,6 +56,7 @@ from stardag.build._registration import (
     walk_aio,
     yield_batches,
 )
+from stardag._core.instance import SeenInstances
 from stardag.build._session import ResidentSession
 from stardag.exceptions import APIError
 from stardag.integration.prefect._utils import format_key
@@ -111,12 +112,17 @@ class _PrefectTaskRunWrapper:
         on_complete_callback: AsyncRunCallback | None = None,
         fail_mode: FailMode = FailMode.FAIL_FAST,
         static_references: frozenset[UUID] = frozenset(),
+        seen: SeenInstances | None = None,
     ):
         self.session = session
         self.task_executor = task_executor
         # The references the static walk registered as members: a yield's
         # walk may reach these again (never yield them directly), no other.
         self.static_references = static_references
+        # The static walk's instances, shared by every yield walk: a yield
+        # reaching another construction of a task id the build already holds
+        # (an exempted reference's included) is a conflict.
+        self.seen = seen if seen is not None else SeenInstances()
         self.execution_ids: dict[UUID, UUID | None] = {}
         self.renewals: dict[UUID, typing.Any] = {}
         self.before_run_callback = before_run_callback
@@ -259,6 +265,7 @@ class _PrefectTaskRunWrapper:
             max_concurrent_discover=DEFAULT_MAX_CONCURRENT_DISCOVER,
             yielded_by=task,
             static_references=self.static_references,
+            seen=self.seen,
         )
         # ``walk.roots``: the yielded tasks with any reference hydrated.
         await self.session.send_yield(
@@ -371,6 +378,7 @@ async def build_aio(
             on_complete_callback=on_complete_callback,
             fail_mode=fail_mode,
             static_references=static_reference_ids(walk),
+            seen=walk.seen,
         )
 
         task_id_to_future: dict[UUID, PrefectConcurrentFuture | None] = {}

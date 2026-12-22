@@ -693,6 +693,22 @@ def references_only_summary(references: "Sequence[BaseTask]") -> "BuildSummary":
     )
 
 
+def raises_discovery_failure(fail_mode: FailMode, raise_on_failure: bool) -> bool:
+    """Whether a build raises a failure before anything ran (discovery, or
+    checking its completed task reference roots), as the engines do: only in
+    ``FAIL_FAST`` with ``raise_on_failure``. Otherwise it returns
+    :func:`discovery_failure_summary`."""
+    return fail_mode == FailMode.FAIL_FAST and raise_on_failure
+
+
+def discovery_failure_summary(error: BaseException) -> "BuildSummary":
+    """The ``FAILURE`` summary of a build that failed before a registry
+    build was created: nothing ran, no build id."""
+    return BuildSummary(
+        status=BuildExitStatus.FAILURE, task_count=TaskCount(), error=error
+    )
+
+
 def handle_registry_error(
     error: Exception,
     message: str,

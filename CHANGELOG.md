@@ -37,7 +37,10 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   the build up front with `sd.ReferenceIncompleteError`, naming each
   incomplete reference. `run()` raises `sd.TaskNotRunnableError`. A
   reference given as a build root is only checked, never registered as a
-  root; a build of complete references only has nothing to do.
+  root; a build of complete references only has nothing to do. An
+  incomplete reference root is a discovery failure: with
+  `raise_on_failure=False` or `fail_mode=CONTINUE` the resident and
+  sequential builds return a `FAILURE` summary, with no build created.
 - **A reference completes only a task no real class registered.** The
   registry accepts a reference's own check as the task's completion only
   for a task whose identity no real task class registered. On a task a real

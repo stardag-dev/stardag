@@ -400,3 +400,53 @@ async def test_a_dynamic_task_failing_at_its_yield_fails_the_build(
     assert execution.outcome == "failed"
     assert registry.tasks[str(yielder.id)].status == "failed"
     ROWS.clear()
+
+
+class _HoldsAndYields(sd.Task[int]):
+    parts: list[sd.TaskLoads[int]]
+    later: sd.TaskLoads[int]
+
+    def requires(self):
+        return self.parts
+
+    def run(self):  # type: ignore[override]
+        yield self.later
+        self._save(self.later.load())
+
+
+@pytest.mark.skipif(not prefect_available, reason="Prefect is not installed")
+async def test_a_yield_reaching_another_construction_of_a_static_reference_conflicts(
+    default_in_memory_fs_target,
+):
+    """The yield walks share the static walk's instances: a reference with
+    a static reference's id but another body, reached through a yielded
+    task, is a conflict (no registry needed to see it)."""
+    from uuid import uuid4
+
+    from stardag.registry import NoOpRegistry
+
+    from tests.test_build.test_completed_references import (
+        ROWS,
+        AddOne,
+        Produced,
+        Row,
+        Sum,
+    )
+
+    assert build_aio is not None
+    ROWS["k"], ROWS["other"] = 1, 2
+    static = Row(task_id=uuid4(), key="k")
+    other = Row(task_id=static.task_id, key="other")
+    root = _HoldsAndYields(
+        parts=[AddOne(upstream=static)],
+        later=Sum(parts=[other, Produced(value=9)]),
+    )
+
+    @flow  # type: ignore
+    async def build_it():
+        await build_aio(root, registry=NoOpRegistry())  # type: ignore
+
+    with pytest.raises(sd.InstanceConflictError):
+        await build_it()
+    assert not root.complete()
+    ROWS.clear()

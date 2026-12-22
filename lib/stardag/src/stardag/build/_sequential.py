@@ -36,6 +36,8 @@ from stardag._core.base_task import _has_custom_run, _has_custom_run_aio
 from stardag._core.instance import SeenInstances, extend_path
 from stardag._core.task_ref import resolve_refs, resolve_refs_aio
 from stardag.build._base import (
+    discovery_failure_summary,
+    raises_discovery_failure,
     references_only_summary,
     BuildContext,
     BuildExitStatus,
@@ -529,9 +531,17 @@ def build_sequential(
     # A completed task reference is checked, never sent as a root; under the
     # build's settings, as every other completion check.
     given = roots
-    seen = seen_with_reference_roots(roots)
-    with resident_settings(checked):
-        roots = drop_reference_roots(roots)
+    try:
+        seen = seen_with_reference_roots(roots)
+        with resident_settings(checked):
+            roots = drop_reference_roots(roots)
+    except SettingsError:
+        raise
+    except Exception as e:
+        # A discovery failure, under the same policy as the walk's.
+        if raises_discovery_failure(fail_mode, raise_on_failure):
+            raise
+        return discovery_failure_summary(e)
     if given and not roots:
         return references_only_summary(given)
     caller = _CallerThread()
@@ -680,11 +690,19 @@ async def build_sequential_aio(
     # A completed task reference is checked, never sent as a root; under the
     # build's settings, as every other completion check.
     given = roots
-    seen = seen_with_reference_roots(roots)
-    with resident_settings(checked):
-        roots = await drop_reference_roots_aio(
-            roots, max_concurrent=max_concurrent_discover
-        )
+    try:
+        seen = seen_with_reference_roots(roots)
+        with resident_settings(checked):
+            roots = await drop_reference_roots_aio(
+                roots, max_concurrent=max_concurrent_discover
+            )
+    except SettingsError:
+        raise
+    except Exception as e:
+        # A discovery failure, under the same policy as the walk's.
+        if raises_discovery_failure(fail_mode, raise_on_failure):
+            raise
+        return discovery_failure_summary(e)
     if given and not roots:
         return references_only_summary(given)
     engine = _SequentialEngine(

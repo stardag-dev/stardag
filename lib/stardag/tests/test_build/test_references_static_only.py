@@ -14,7 +14,7 @@ from uuid import uuid4
 import pytest
 
 import stardag as sd
-from stardag.build import BuildExitStatus
+from stardag.build import BuildExitStatus, FailMode
 from stardag.target import InMemoryFileTarget
 from stardag.testing import InMemoryRegistry
 
@@ -402,3 +402,45 @@ def test_the_modal_reporter_refuses_a_reference_deeper_in_a_yield(
     with pytest.raises(sd.ReferenceYieldedError):
         reporter._yield(yielder.dep)
     assert sent == []
+
+
+SOFT = {
+    "raise_on_failure=False": {"raise_on_failure": False},
+    "fail_mode=CONTINUE": {"fail_mode": FailMode.CONTINUE},
+}
+ROOT_ENGINES = {
+    "build": sd.build,
+    "build_aio": lambda *a, **k: asyncio.run(sd.build_aio(*a, **k)),
+    "build_sequential": sd.build_sequential,
+    "build_sequential_aio": lambda *a, **k: asyncio.run(
+        sd.build_sequential_aio(*a, **k)
+    ),
+}
+
+
+@pytest.mark.parametrize("soft", SOFT.values(), ids=SOFT.keys())
+@pytest.mark.parametrize("engine", ROOT_ENGINES.values(), ids=ROOT_ENGINES.keys())
+def test_an_incomplete_reference_root_follows_the_failure_policy(
+    engine, soft: dict, default_in_memory_fs_target: Target
+):
+    """Checking reference roots is discovery: in a mode that does not raise,
+    an incomplete one returns a FAILURE summary, with no build created."""
+    registry = InMemoryRegistry()
+    roots = [Row(task_id=uuid4(), key="missing"), Produced(value=1)]
+    summary = engine(roots, registry=registry, **soft)
+    assert summary.status == BuildExitStatus.FAILURE
+    assert isinstance(summary.error, sd.ReferenceIncompleteError)
+    assert summary.build_id is None
+    assert registry.builds == {}
+    assert RAN == []
+
+
+@pytest.mark.parametrize("engine", ROOT_ENGINES.values(), ids=ROOT_ENGINES.keys())
+def test_an_incomplete_reference_root_raises_by_default(
+    engine, default_in_memory_fs_target: Target
+):
+    with pytest.raises(sd.ReferenceIncompleteError):
+        engine(
+            [Row(task_id=uuid4(), key="missing"), Produced(value=1)],
+            registry=InMemoryRegistry(),
+        )
