@@ -43,13 +43,27 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   for a task whose identity no real task class registered. On a task a real
   class registered and the registry does not hold completed, the build
   fails right after registration, before any work, with
-  `sd.ReferenceBlockedError`; a reference a running task yields fails that
-  task the same way before it resumes. `allow_reference_completion=True` (on
+  `sd.ReferenceBlockedError`. `allow_reference_completion=True` (on
   `sd.build` / `build_aio`, the sequential builds, `sd.register`, the
   Prefect builds and `StardagApp.build_trigger`) accepts the reference's
   check for that build; it is sent on build creation only when true. A
   resume keeps the build's own value; passing true for a build created
   without it raises `ValueError`.
+- **References are static only.** Declare one in a `requires()` or pass
+  it as a build root. A `run()` that yields a reference, directly or in the
+  static closure of what it yields, fails that task with
+  `sd.ReferenceYieldedError` (also a `TypeError`) in every driver
+  (resident, sequential, Prefect, Modal workers), before any completeness
+  check of the yield. External tasks stay yieldable.
+- `build_trigger` checks its reference roots on an event loop of its own,
+  so an async-only reference root works from a caller with a loop running.
+- The Modal async-generator driver and the Prefect build check yielded and
+  static tasks with `complete_aio()`, so async-only tasks (an external task
+  implementing only `_complete_aio()`) work there.
+- Prefect: a dynamic task that fails at its yield (a yielded reference, a
+  missing external task, a generator that raised) fails its execution and
+  the build, and a registration failure after the build opened fails the
+  build; neither is left running.
 - `sd.register` refuses a completed task reference among its tasks, so its
   result stays one handle per given task.
 - A completed task reference and the real task it names, or two

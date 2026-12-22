@@ -231,7 +231,9 @@ def test_a_reference_instance_is_never_selected():
     registry, _, later = _registry(executed=False)
     reference = _seed_reference(registry)
     info = registry.task_get(str(RAN.id))
-    assert info.instances[0].id == reference and info.instances[0].is_reference
+    # Newer, but listed after every real instance, as the server lists it.
+    assert info.instances[0].id == later
+    assert info.instances[-1].id == reference and info.instances[-1].is_reference
     chosen = select_instance(registry, str(RAN.id))
     assert chosen.instance.id == later
     assert info.body == LATER.instance_body()

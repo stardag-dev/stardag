@@ -328,6 +328,14 @@ instead.
   one). Calling `run()` raises `sd.TaskNotRunnableError`. Given as a
   build's root, it is only checked: a build of nothing but complete
   references has nothing to do.
+- **Static only.** Declare it where the build sees it before anything
+  runs: in a `requires()` (or a field a `requires()` returns), or as a
+  build root. A `run()` that yields one, directly or anywhere in the static
+  closure of what it yields, fails with `sd.ReferenceYieldedError` before
+  anything it yielded is checked. A dynamic dependency on a built task
+  whose class is gone has no use for the reference's guarantees; yield
+  `MyTask.ref(...)` or an [external
+  task](#when-there-never-was-a-stardag-task-external-tasks) instead.
 - **Loadable by choice.** Also subclass `sd.LoadableTask[T]` and implement
   `load()`: the reference then fits any `sd.TaskLoads[T]` field, and a type
   checker treats it so. Without it, it fits only fields taking any task

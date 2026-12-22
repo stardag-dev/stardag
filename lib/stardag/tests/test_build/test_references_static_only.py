@@ -1,0 +1,191 @@
+"""Completed task references are static only: one yielded by a running
+task, directly or in the static closure of what it yielded, fails that task
+with ``sd.ReferenceYieldedError`` in every driver, before any completeness
+fast path. External tasks stay yieldable, and an async-only one is checked
+with ``complete_aio()`` inside a running loop. In-memory registry or none;
+no real registry, no Modal."""
+
+from __future__ import annotations
+
+import asyncio
+import typing
+from uuid import uuid4
+
+import pytest
+
+import stardag as sd
+from stardag.build import BuildExitStatus
+from stardag.target import InMemoryFileTarget
+from stardag.testing import InMemoryRegistry
+
+from tests.test_build.test_completed_references import (
+    RAN,
+    ROWS,
+    AddOne,
+    Produced,
+    Row,
+)
+
+sd.auto_namespace(__name__)
+
+Target = typing.Type[InMemoryFileTarget]
+
+
+@pytest.fixture(autouse=True)
+def _state():
+    ROWS.clear()
+    RAN.clear()
+    yield
+    ROWS.clear()
+    RAN.clear()
+
+
+class YieldsIt(sd.Task[int]):
+    """Yields ``dep`` from ``run()``, then records that it resumed."""
+
+    dep: sd.TaskLoads[int]
+
+    def run(self):  # type: ignore[override]
+        yield self.dep
+        RAN.append("resumed")
+        self._save(self.dep.load())
+
+
+class YieldsItAsync(sd.Task[int]):
+    dep: sd.TaskLoads[int]
+
+    async def run_aio(self):  # type: ignore[override]
+        yield self.dep
+        RAN.append("resumed")
+        await self._save_aio(await self.dep.load_aio())
+
+
+class AsyncOnlyAsset(sd.CompletedExternalTaskABC, sd.LoadableTask[int]):
+    """An external task with only ``_complete_aio()``."""
+
+    key: str
+
+    async def _complete_aio(self) -> bool:
+        return self.key in ROWS
+
+    def load(self) -> int:
+        return ROWS[self.key]
+
+
+def _complete_row() -> Row:
+    """A complete reference: a completeness fast path would skip it."""
+    ROWS["k"] = 1
+    return Row(task_id=uuid4(), key="k")
+
+
+def _yielded(kind: str) -> sd.LoadableTask[int]:
+    row = _complete_row()
+    # In the yielded batch itself, or in the static closure of a yielded task.
+    return row if kind == "direct" else AddOne(upstream=row)
+
+
+KINDS = ["direct", "in-closure"]
+
+
+class TestRefuseYieldedReferences:
+    def test_direct_and_in_closure(self):
+        from stardag._core.completed_reference import refuse_yielded_references
+
+        parent = Produced(value=0)
+        for kind in KINDS:
+            with pytest.raises(sd.ReferenceYieldedError, match="statically"):
+                refuse_yielded_references(parent, [_yielded(kind)])
+        refuse_yielded_references(parent, [AddOne(upstream=Produced(value=1))])
+        refuse_yielded_references(parent, [AsyncOnlyAsset(key="x")])
+
+    def test_is_a_type_error_and_pickles(self):
+        import pickle
+
+        error = sd.ReferenceYieldedError("P", "Row", "id")
+        assert isinstance(error, TypeError)
+        again = pickle.loads(pickle.dumps(error))
+        assert (again.yielder, again.task_class, again.task_id) == ("P", "Row", "id")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("engine_name", ["build", "build_sequential"])
+def test_engines_fail_the_yielding_task(
+    engine_name: str, kind: str, default_in_memory_fs_target: Target
+):
+    registry = InMemoryRegistry()
+    root = YieldsIt(dep=_yielded(kind))
+    engine = getattr(sd, engine_name)
+    with pytest.raises(sd.ReferenceYieldedError, match="statically"):
+        engine(root, registry=registry)
+    assert "resumed" not in RAN
+    assert not root.complete()
+    (build,) = registry.builds.values()
+    assert build.status == "failed"
+
+
+class TestModalDrivers:
+    @pytest.fixture(autouse=True)
+    def _no_checkpoint(self, monkeypatch: pytest.MonkeyPatch):
+        pytest.importorskip("modal")
+        from stardag.integration.modal import _runner
+
+        monkeypatch.setattr(_runner, "_checkpoint_at_yield", lambda: None)
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_sync_driver_refuses_a_yielded_reference(self, kind: str):
+        from stardag.integration.modal._runner import _drive_sync_generator
+
+        task = YieldsIt(dep=_yielded(kind))
+        with pytest.raises(sd.ReferenceYieldedError):
+            _drive_sync_generator(task.run(), task)
+        assert "resumed" not in RAN
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_async_driver_refuses_a_yielded_reference(self, kind: str):
+        from stardag.integration.modal._runner import _drive_async_generator
+
+        task = YieldsItAsync(dep=_yielded(kind))
+        with pytest.raises(sd.ReferenceYieldedError):
+            asyncio.run(_drive_async_generator(task))
+        assert "resumed" not in RAN
+
+    def test_async_driver_checks_an_async_only_external_task(
+        self, default_in_memory_fs_target: Target
+    ):
+        from stardag.integration.modal._runner import _drive_async_generator
+
+        ROWS["a"] = 6
+        task = YieldsItAsync(dep=AsyncOnlyAsset(key="a"))
+        assert asyncio.run(_drive_async_generator(task)) is None
+        assert task.load() == 6
+
+        missing = YieldsItAsync(dep=AsyncOnlyAsset(key="missing"))
+        with pytest.raises(sd.ExternalTaskIncompleteError):
+            asyncio.run(_drive_async_generator(missing))
+
+
+def test_resident_engine_takes_an_async_only_external_task(
+    default_in_memory_fs_target: Target,
+):
+    ROWS["a"] = 7
+    root = YieldsItAsync(dep=AsyncOnlyAsset(key="a"))
+    summary = asyncio.run(sd.build_aio(root, registry=InMemoryRegistry()))
+    assert summary.status == BuildExitStatus.SUCCESS
+    assert root.load() == 7
+
+
+def test_task_get_lists_the_newest_real_instance_past_a_page_of_references(
+    default_in_memory_fs_target: Target,
+):
+    """The registry lists real instances before references, so a task with
+    more reference instances than one page still has its own body."""
+    registry = InMemoryRegistry()
+    real = Produced(value=5)
+    sd.build(real, registry=registry)
+    for k in range(55):
+        ROWS[f"r{k}"] = 5
+        sd.build(AddOne(upstream=Row(task_id=real.id, key=f"r{k}")), registry=registry)
+    info = registry.task_get(str(real.id))
+    assert info.instances[0].is_reference is False
+    assert info.body is not None and info.body["__name"] == "Produced"
+    assert len(info.own_instances) == 1

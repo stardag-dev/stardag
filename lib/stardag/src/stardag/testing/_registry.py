@@ -69,6 +69,10 @@ if TYPE_CHECKING:
     from stardag.artifact import Artifact
 
 
+#: ``GET /tasks/{id}``'s default page of instances (the server's ``limit``).
+TASK_GET_INSTANCE_LIMIT = 50
+
+
 class InMemoryRegistry(
     YieldMixin,
     ExclusionMixin,
@@ -458,7 +462,10 @@ class InMemoryRegistry(
 
     def task_get(self, task_id: str) -> TaskInfo:
         task = self.task(task_id)
-        # Insertion order is oldest-first; the server reads newest first.
+        # Insertion order is oldest-first; the server reads newest first,
+        # every real instance before any completed task reference's, and at
+        # most ``TASK_GET_INSTANCE_LIMIT``: the newest real instance is on
+        # the page whenever one exists.
         instances = [
             TaskInstanceInfo(
                 id=i.id,
@@ -472,7 +479,8 @@ class InMemoryRegistry(
             if i.task_id == task.task_id
         ]
         instances.reverse()
-        return self._task_summary(task, instances=instances)
+        instances.sort(key=lambda i: i.is_reference)  # stable: newest first
+        return self._task_summary(task, instances=instances[:TASK_GET_INSTANCE_LIMIT])
 
     def task_annotate(
         self,

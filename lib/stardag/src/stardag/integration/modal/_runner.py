@@ -19,6 +19,7 @@ import time
 import typing
 
 from stardag import BaseTask, TaskStruct, flatten_task_struct
+from stardag._core.completed_reference import refuse_yielded_references
 from stardag._core.base_task import _has_custom_run, _has_custom_run_aio
 from stardag.cancellation import (
     cancellation_scope,
@@ -447,11 +448,12 @@ class Runner(RunFunction):
 
         # Sync (or dual) task — run and drive generator if returned.
         # Dual tasks deliberately take the sync path; see method docstring.
-        return _drive_sync_generator(task.run())
+        return _drive_sync_generator(task.run(), task)
 
 
 def _drive_sync_generator(
     result: None | typing.Generator[TaskStruct, None, None] | TaskStruct,
+    task: BaseTask,
 ) -> None | TaskStruct:
     """Drive a sync generator result for idempotent re-execution.
 
@@ -470,6 +472,11 @@ def _drive_sync_generator(
     If ``result`` is ``None`` (no dynamic deps) returns ``None``. If
     ``result`` is already a ``TaskStruct`` (unusual but possible when a
     user's ``run()`` returns deps directly) it is returned as-is.
+
+    A yield holding a completed task reference (in what was yielded or its
+    static closure) raises :class:`~stardag.exceptions.ReferenceYieldedError`
+    before any completeness check: references are static only, so the
+    error fails ``task``.
     """
     if result is None:
         return None
@@ -490,6 +497,7 @@ def _drive_sync_generator(
             # registry call per interval.
             _checkpoint_at_yield()
             deps = flatten_task_struct(yielded)
+            refuse_yielded_references(task, deps)
             incomplete = [dep for dep in deps if not dep.complete()]
             if incomplete:
                 return tuple(deps)
@@ -503,7 +511,12 @@ async def _drive_async_generator(task: BaseTask) -> None | TaskStruct:
     Same contract as ``_drive_sync_generator``: advances past fully-complete
     yield batches and returns the first batch that contains any incomplete
     dep, flattened to a tuple of tasks and including the already-complete
-    ones. Returns ``None`` when the generator finishes.
+    ones. Returns ``None`` when the generator finishes. Completion is checked
+    with ``complete_aio()``: this runs inside an event loop, where an
+    async-only task's sync ``complete()`` refuses to run. A yielded
+    completed task reference raises
+    :class:`~stardag.exceptions.ReferenceYieldedError`, as in the sync
+    driver.
     """
     agen = typing.cast(
         typing.AsyncGenerator[TaskStruct, None],
@@ -523,7 +536,8 @@ async def _drive_async_generator(task: BaseTask) -> None | TaskStruct:
         # completeness checks and before anything registers children.
         _checkpoint_at_yield()
         deps = flatten_task_struct(yielded)
-        incomplete = [dep for dep in deps if not dep.complete()]
+        refuse_yielded_references(task, deps)
+        incomplete = [dep for dep in deps if not await dep.complete_aio()]
         if incomplete:
             return tuple(deps)
     return None

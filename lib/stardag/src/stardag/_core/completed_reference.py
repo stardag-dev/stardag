@@ -31,6 +31,7 @@ from __future__ import annotations
 import abc
 import asyncio
 from functools import cached_property
+from collections.abc import Iterable
 from typing import Annotated, Any, ClassVar, NoReturn
 from uuid import UUID
 
@@ -80,6 +81,41 @@ def is_reference(task: Any) -> bool:
     return isinstance(task, CompletedTaskReferenceABC)
 
 
+def refuse_yielded_references(yielder: BaseTask, yielded: Iterable[Any]) -> None:
+    """Raise :class:`~stardag.exceptions.ReferenceYieldedError` if what
+    ``yielder`` yielded holds a completed task reference, directly or in its
+    static closure (``requires()``, recursively).
+
+    References are static only. Every driver of a yield calls this before
+    anything else, a completion fast path included, so the error fails the
+    yielding task. Purely structural: nothing is checked for completion. A
+    ``requires()`` that raises is not followed (the walk reports it), and a
+    ``Task.ref`` is not expanded (it never hydrates to a reference, and its
+    closure was declared by a registered task).
+    """
+    from stardag._core.base_task import flatten_task_struct
+    from stardag._core.task_ref import TaskRef
+    from stardag.exceptions import ReferenceYieldedError
+
+    pending = list(yielded)
+    visited: set[int] = set()
+    while pending:
+        task = pending.pop()
+        if not isinstance(task, BaseTask) or id(task) in visited:
+            continue
+        visited.add(id(task))
+        if is_reference(task):
+            raise ReferenceYieldedError(
+                type(yielder).__name__, type(task).__name__, str(task.id)
+            )
+        if isinstance(task, TaskRef):
+            continue
+        try:
+            pending.extend(flatten_task_struct(task.requires()))
+        except Exception:
+            continue
+
+
 class CompletedTaskReferenceABC(BaseTask, abc.ABC):
     """A reference to a completed task, by task id, that a DAG depends on in
     its place.
@@ -103,6 +139,11 @@ class CompletedTaskReferenceABC(BaseTask, abc.ABC):
     completeness before registering or running anything, and refuses to
     start if a reference is not complete
     (:class:`~stardag.exceptions.ReferenceIncompleteError`).
+
+    A reference is static only: declare it in a ``requires()`` (or a field
+    one returns), or pass it as a build root. A ``run()`` that yields one,
+    directly or in the static closure of what it yields, fails with
+    :class:`~stardag.exceptions.ReferenceYieldedError`.
 
     Use it for a task that was built, here or elsewhere, when the class that
     produced it is gone or no longer validates its stored body

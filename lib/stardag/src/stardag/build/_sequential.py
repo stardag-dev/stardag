@@ -31,6 +31,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from stardag import BaseTask, TaskStruct, flatten_task_struct
+from stardag._core.completed_reference import refuse_yielded_references
 from stardag._core.base_task import _has_custom_run, _has_custom_run_aio
 from stardag._core.instance import SeenInstances, extend_path
 from stardag._core.task_ref import resolve_refs, resolve_refs_aio
@@ -327,6 +328,8 @@ class _SequentialEngine:
                 result = await self.runner.start(task)
                 while (yielded := await self.runner.step(result)) is not _DONE:
                     deps = flatten_task_struct(typing.cast(TaskStruct, yielded))
+                    # References are static only: yielding one fails the task.
+                    refuse_yielded_references(task, deps)
                     batches, deps = await self._walk_more(task, deps)
                     await self.session.send_yield(task, execution_id, batches)
                     for dep in deps:

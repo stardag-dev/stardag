@@ -577,10 +577,7 @@ async def register_plan_aio(
 
 
 async def raise_on_blocked_references_aio(
-    registry: RegistryABC,
-    build_id: UUID,
-    *,
-    task_ids: Collection[str] | None = None,
+    registry: RegistryABC, build_id: UUID
 ) -> None:
     """Fail fast on references the registry will not count as complete.
 
@@ -592,19 +589,11 @@ async def raise_on_blocked_references_aio(
     any work, from the build's frontier; an older registry serves no
     ``blocked`` list, and nothing is raised.
 
-    ``task_ids`` limits the check to those members (the references a yield
-    just registered).
-
     Raises:
         ReferenceBlockedError: Naming each blocked reference.
     """
     frontier = await registry.build_get_frontier_aio(build_id)
-    blocked = [
-        m
-        for m in frontier.blocked
-        if m.reason == "reference_incomplete"
-        and (task_ids is None or m.task_id in task_ids)
-    ]
+    blocked = [m for m in frontier.blocked if m.reason == "reference_incomplete"]
     if blocked:
         raise ReferenceBlockedError(
             [(str(m.body.get("__name", "?")), m.task_id) for m in blocked]

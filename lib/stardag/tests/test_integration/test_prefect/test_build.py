@@ -309,9 +309,10 @@ class _AsyncOnlyRow(sd.CompletedTaskReferenceABC, sd.LoadableTask[int]):
 
 class _AsyncOnlyAsset(sd.CompletedExternalTaskABC, sd.LoadableTask[int]):
     uri: str
+    present: bool = True
 
     async def _complete_aio(self) -> bool:
-        return True
+        return self.present
 
     def load(self) -> int:
         return 6
@@ -343,3 +344,50 @@ async def test_async_only_completion_checks_run_in_prefect(
     await build_it()
     assert via_ref.load() == 6 and via_asset.load() == 7
     RAN.clear()
+
+
+class _YieldsIt(sd.Task[int]):
+    dep: sd.TaskLoads[int]
+
+    def run(self):  # type: ignore[override]
+        yield self.dep
+        self._save(self.dep.load())
+
+
+@pytest.mark.skipif(not prefect_available, reason="Prefect is not installed")
+@pytest.mark.parametrize("kind", ["reference", "missing external task"])
+async def test_a_dynamic_task_failing_at_its_yield_fails_the_build(
+    kind, default_in_memory_fs_target
+):
+    """A yielded reference (static only) or a yielded external task that is
+    missing fails the yielding task and the build, rather than leaving the
+    build running."""
+    from uuid import uuid4
+
+    from stardag.testing import InMemoryRegistry
+
+    from tests.test_build.test_completed_references import ROWS, Row
+
+    assert build_aio is not None
+    ROWS["k"] = 1  # complete: the error comes before any fast path
+    dep: sd.LoadableTask[int] = (
+        Row(task_id=uuid4(), key="k")
+        if kind == "reference"
+        else _AsyncOnlyAsset(uri="s3://bucket/missing", present=False)
+    )
+    registry = InMemoryRegistry()
+
+    @flow  # type: ignore
+    async def build_it():
+        await build_aio(_YieldsIt(dep=dep), registry=registry)  # type: ignore
+
+    expected = (
+        sd.ReferenceYieldedError
+        if kind == "reference"
+        else sd.ExternalTaskIncompleteError
+    )
+    with pytest.raises(expected):
+        await build_it()
+    (build,) = registry.builds.values()
+    assert build.status == "failed"
+    ROWS.clear()

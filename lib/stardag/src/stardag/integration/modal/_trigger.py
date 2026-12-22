@@ -31,7 +31,7 @@ from stardag._core.task_ref import (
 )
 from stardag._core.completed_reference import is_reference
 from stardag.build._registration import (
-    drop_reference_roots,
+    drop_reference_roots_aio,
     new_id,
     seen_with_reference_roots,
     walk_aio,
@@ -110,21 +110,25 @@ def _checked_without_reference_roots(
     build would. Only for a trigger holding reference roots: the settings
     guard and the walk cost nothing otherwise.
     """
-    with resident_settings(settings):
+
+    async def check() -> list[BaseTask]:
         seen = seen_with_reference_roots(task_list)
-        without = drop_reference_roots(task_list)
+        without = await drop_reference_roots_aio(task_list)
         if not without:
             raise ValueError(
                 "Nothing to build: every root is a completed task reference, "
                 "and each is complete."
             )
-        # In a thread of its own: build_trigger is sync, and may be called
-        # from code with an event loop running.
+        await walk_aio(without, seen=seen, registry=registry)
+        return without
+
+    # The settings are process environment, so the thread sees them. The
+    # checks run in a thread of their own, on its own loop: build_trigger is
+    # sync and may be called from code with an event loop running, where an
+    # async-only reference's sync complete() refuses to run.
+    with resident_settings(settings):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            pool.submit(
-                asyncio.run, walk_aio(without, seen=seen, registry=registry)
-            ).result()
-    return without
+            return pool.submit(asyncio.run, check()).result()
 
 
 class BuildTriggerResult(typing.NamedTuple):

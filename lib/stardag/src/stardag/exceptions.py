@@ -211,6 +211,28 @@ class TaskNotRunnableError(StardagError):
         return (type(self), (self.task_class, self.task_id))
 
 
+class ReferenceYieldedError(StardagError, TypeError):
+    """A running task yielded a completed task reference
+    (``sd.CompletedTaskReferenceABC``), directly or in the static closure of
+    what it yielded. References are static only: declare them in
+    ``requires()`` (or a task's fields), or pass them as build roots. Raised
+    in the yielding task, so it fails that task like any task error."""
+
+    def __init__(self, yielder: str, task_class: str, task_id: str):
+        self.yielder = yielder
+        self.task_class = task_class
+        self.task_id = task_id
+        super().__init__(
+            f"{yielder} yielded the completed task reference {task_class} "
+            f"{task_id} (directly or in the static closure of what it yielded). "
+            "Completed task references must be declared statically, in "
+            "requires() or as a build root, not yielded."
+        )
+
+    def __reduce__(self) -> Any:
+        return (type(self), (self.yielder, self.task_class, self.task_id))
+
+
 class ExternalTaskIncompleteError(StardagError):
     """A completed external task (``sd.CompletedExternalTaskABC``) was
     checked and its asset does not exist. Raised by its ``complete()``, so a

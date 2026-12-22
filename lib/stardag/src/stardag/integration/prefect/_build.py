@@ -25,6 +25,7 @@ from prefect import task as prefect_task
 from prefect.artifacts import create_markdown_artifact
 from prefect.futures import PrefectConcurrentFuture
 
+from stardag._core.completed_reference import refuse_yielded_references
 from stardag._core.task_ref import resolve_refs_aio
 from stardag import (
     BaseTask,
@@ -232,11 +233,20 @@ class _PrefectTaskRunWrapper:
         await self._stop_renewal(task)
         await self.session.complete(task, execution_id)
 
+    async def failed(self, task: BaseTask, error: BaseException) -> None:
+        """The execution of ``task`` failed after ``run`` handed it back (a
+        yielded batch that cannot be registered or checked, a generator that
+        raised). Reports nothing when ``run`` already reported it."""
+        execution_id = self.execution_ids.pop(task.id, None)
+        await self._stop_renewal(task)
+        await self.session.fail(task, execution_id, f"{type(error).__name__}: {error}")
+
     async def suspended(self, task: BaseTask, deps: list[BaseTask]) -> None:
         """Register the dynamic deps a task yielded; its execution ends
         here (the generator is dropped, and it re-runs once they are
-        built)."""
-        execution_id = self.execution_ids.pop(task.id, None)
+        built). The execution id is kept until the yield is registered, so
+        a failure here is reported by :meth:`failed`."""
+        execution_id = self.execution_ids.get(task.id)
         await self._stop_renewal(task)
         walk = await walk_aio(
             deps,
@@ -247,6 +257,7 @@ class _PrefectTaskRunWrapper:
         await self.session.send_yield(
             task, execution_id, yield_batches(walk, walk.roots, suspend=True)
         )
+        self.execution_ids.pop(task.id, None)
 
 
 @flow
@@ -340,67 +351,28 @@ async def build_aio(
     try:
         await session.register(walk)
     except BaseException as error:
-        # The build is RUNNING once opened: fail it (best effort) rather
-        # than leave it so, and raise the registration's own error.
-        try:
-            await session.finish(
-                error if isinstance(error, Exception) else RuntimeError(str(error))
-            )
-        except Exception as finish_error:
-            logger.warning(
-                f"Could not fail build {session.build_id} after its "
-                f"registration failed: {finish_error}"
-            )
+        # The build is RUNNING once opened: fail it rather than leave it so,
+        # and raise the registration's own error.
+        await _fail_build(session, error)
         raise
 
-    run_wrapper = _PrefectTaskRunWrapper(
-        session,
-        task_executor=task_executor,
-        before_run_callback=before_run_callback,
-        on_complete_callback=on_complete_callback,
-        fail_mode=fail_mode,
-    )
-
-    task_id_to_future: dict[UUID, PrefectConcurrentFuture | None] = {}
-    task_id_to_dynamic_future: dict[UUID, PrefectConcurrentFuture] = {}
-    task_id_to_dynamic_deps: dict[
-        UUID, tuple[list[BaseTask], PrefectConcurrentFuture]
-    ] = {}
-
-    # Build all root tasks
-    for root_task in task_list:
-        res = await _build_dag_recursive(
-            root_task,
-            run_wrapper=run_wrapper,
-            task_id_to_future=task_id_to_future,
-            task_id_to_dynamic_future=task_id_to_dynamic_future,
-            task_id_to_dynamic_deps=task_id_to_dynamic_deps,
-            visited=set(),
+    try:
+        run_wrapper = _PrefectTaskRunWrapper(
+            session,
+            task_executor=task_executor,
+            before_run_callback=before_run_callback,
+            on_complete_callback=on_complete_callback,
+            fail_mode=fail_mode,
         )
 
-        while res is None:
-            # Get next completed dynamic task
-            task_id, dynamic_future = await next(
-                asyncio.as_completed(
-                    [
-                        _completed_prefect_future(task_id, prefect_future)
-                        for task_id, prefect_future in task_id_to_dynamic_future.items()
-                    ]
-                )
-            )
-            del task_id_to_dynamic_future[task_id]  # important to avoid infinite loop
-            result = dynamic_future.result()
-            task_id, dynamic_deps = result
-            if dynamic_deps is None:
-                # task completed
-                task_id_to_future[task_id] = dynamic_future
-            else:
-                prev_dynamic_deps, _ = task_id_to_dynamic_deps.get(task_id, ([], None))
-                task_id_to_dynamic_deps[task_id] = (
-                    prev_dynamic_deps + dynamic_deps,
-                    dynamic_future,
-                )
+        task_id_to_future: dict[UUID, PrefectConcurrentFuture | None] = {}
+        task_id_to_dynamic_future: dict[UUID, PrefectConcurrentFuture] = {}
+        task_id_to_dynamic_deps: dict[
+            UUID, tuple[list[BaseTask], PrefectConcurrentFuture]
+        ] = {}
 
+        # Build all root tasks
+        for root_task in task_list:
             res = await _build_dag_recursive(
                 root_task,
                 run_wrapper=run_wrapper,
@@ -410,10 +382,52 @@ async def build_aio(
                 visited=set(),
             )
 
-    if wait_for_completion:
-        for future in task_id_to_future.values():
-            if future is not None:
-                future.wait()
+            while res is None:
+                # Get next completed dynamic task
+                task_id, dynamic_future = await next(
+                    asyncio.as_completed(
+                        [
+                            _completed_prefect_future(task_id, prefect_future)
+                            for task_id, prefect_future in task_id_to_dynamic_future.items()
+                        ]
+                    )
+                )
+                del task_id_to_dynamic_future[
+                    task_id
+                ]  # important to avoid infinite loop
+                result = dynamic_future.result()
+                task_id, dynamic_deps = result
+                if dynamic_deps is None:
+                    # task completed
+                    task_id_to_future[task_id] = dynamic_future
+                else:
+                    prev_dynamic_deps, _ = task_id_to_dynamic_deps.get(
+                        task_id, ([], None)
+                    )
+                    task_id_to_dynamic_deps[task_id] = (
+                        prev_dynamic_deps + dynamic_deps,
+                        dynamic_future,
+                    )
+
+                res = await _build_dag_recursive(
+                    root_task,
+                    run_wrapper=run_wrapper,
+                    task_id_to_future=task_id_to_future,
+                    task_id_to_dynamic_future=task_id_to_dynamic_future,
+                    task_id_to_dynamic_deps=task_id_to_dynamic_deps,
+                    visited=set(),
+                )
+
+        if wait_for_completion:
+            for future in task_id_to_future.values():
+                if future is not None:
+                    future.wait()
+
+    except BaseException as error:
+        # A dynamic task's failure surfaces here (from its future's
+        # ``result()``): fail the build rather than leave it RUNNING.
+        await _fail_build(session, error)
+        raise
 
     try:
         await session.finish(None)
@@ -554,6 +568,9 @@ async def _build_dag_recursive(
                     if hasattr(result, "__next__"):
                         gen: Generator[TaskStruct, None, None] = result  # type: ignore[assignment]
                         requires = next(gen)
+                        # References are static only: yielding one fails the
+                        # task, before the completeness fast path below.
+                        refuse_yielded_references(task, flatten_task_struct(requires))
                         deps = await resolve_refs_aio(
                             flatten_task_struct(requires), registry
                         )
@@ -562,6 +579,9 @@ async def _build_dag_recursive(
                         while all(completed):
                             logger.debug("All deps complete")
                             requires = next(gen)
+                            refuse_yielded_references(
+                                task, flatten_task_struct(requires)
+                            )
                             deps = await resolve_refs_aio(
                                 flatten_task_struct(requires), registry
                             )
@@ -575,6 +595,9 @@ async def _build_dag_recursive(
                         # Return deps directly - task execution is already done
                         # Cast for type checker - we've verified it's not a generator
                         task_struct: TaskStruct = result  # type: ignore[assignment]
+                        refuse_yielded_references(
+                            task, flatten_task_struct(task_struct)
+                        )
                         deps = await resolve_refs_aio(
                             flatten_task_struct(task_struct), registry
                         )
@@ -586,6 +609,13 @@ async def _build_dag_recursive(
                     logger.debug("Task completed")
                     await run_wrapper.finished(task)
                     return task.id, None
+                except Exception as e:
+                    # A yield that cannot be checked or registered (a
+                    # yielded reference, a missing external task), or a
+                    # generator that raised: the execution fails, as in
+                    # ``run`` (which reported its own failures already).
+                    await run_wrapper.failed(task, e)
+                    raise
             return task.id, None
 
         extra_deps = [prev_dynamic_future] if prev_dynamic_future is not None else []
@@ -608,6 +638,17 @@ async def _build_dag_recursive(
     future = stardag_task.submit(wait_for=upstream_build_results)  # type: ignore
     task_id_to_future[task.id] = future
     return future
+
+
+async def _fail_build(session: ResidentSession, error: BaseException) -> None:
+    """Fail an opened build on ``error``, best effort: a failure to say so is
+    logged, never raised over ``error``."""
+    try:
+        await session.finish(
+            error if isinstance(error, Exception) else RuntimeError(str(error))
+        )
+    except Exception as finish_error:
+        logger.warning(f"Could not fail build {session.build_id}: {finish_error}")
 
 
 async def _completed_prefect_future(

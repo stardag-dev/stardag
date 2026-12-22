@@ -96,3 +96,31 @@ def test_a_trigger_without_references_takes_no_settings_guard(
         with settings_applied({"OUTER_BUILD_FLAG": "1"}, owner=object()):
             result = _app().build_trigger(root, settings={"OTHER": "x"})
     assert result.function_call == "spawn-handle"
+
+
+class _AsyncOnlyRootRow(sd.CompletedTaskReferenceABC, sd.LoadableTask[int]):
+    """A reference with only ``complete_aio()``: its sync ``complete()``
+    refuses to run inside an event loop."""
+
+    key: str
+
+    async def complete_aio(self) -> bool:
+        return self.key in ROWS
+
+    def load(self) -> int:
+        return ROWS[self.key]
+
+
+async def test_an_async_only_reference_root_is_checked_from_a_running_loop(
+    modal_function_stub, default_in_memory_fs_target
+):
+    """``build_trigger`` is sync and may be called with a loop running: the
+    root check runs on a loop of its own, where ``complete_aio()`` works."""
+    ROWS["k"] = 1
+    root = SyncOnlyTask(name="trigger-from-a-loop")
+    registry = InMemoryRegistry()
+    with registry_provider.override(registry):
+        result = _app().build_trigger(
+            [_AsyncOnlyRootRow(task_id=Produced(value=4).id, key="k"), root]
+        )
+    assert registry.builds[result.build_id].root_task_ids == [str(root.id)]

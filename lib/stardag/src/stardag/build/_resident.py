@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from uuid import UUID
 
 from stardag import BaseTask, TaskStruct, flatten_task_struct
+from stardag._core.completed_reference import refuse_yielded_references
 from stardag._core.instance import SeenInstances, extend_path
 from stardag._core.task_ref import resolve_refs_aio
 from stardag.build._base import (
@@ -543,6 +544,8 @@ class _ResidentEngine:
         # Dynamic dependencies.
         deps = flatten_task_struct(result)
         try:
+            # References are static only: yielding one fails the task.
+            refuse_yielded_references(task, deps)
             batches = await self.discover_dynamic(task, deps)
             if not reports:
                 await self.session.send_yield(task, state.execution_id, batches)
