@@ -44,6 +44,10 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
     created with the new `allow_reference_completion: true` opts out, and
     its references' observations apply like any other. The flag is stored
     on the build and served on build reads;
+  - one construction per task id per plan, references included: a
+    reference and the real task, or two references, for one id in one plan
+    are 409 `instance_conflict`, like any two constructions. Different
+    plans and builds may use different constructions;
   - it is never scheduled: the frontier never lists it as a discovery job
     or runnable, lists it under the new `blocked` key with
     `reason: reference_incomplete` while its task is not COMPLETED (after

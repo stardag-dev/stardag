@@ -219,17 +219,68 @@ async def test_reference_and_real_in_one_chunk_identity(session_factory):
         assert identity(row) == (expected or own_identity(first_ref))
 
 
-async def test_reference_and_real_in_one_plan_is_an_instance_conflict(h: Harness):
-    """A plan holds one instance per completion, so a reference and the
-    task itself in one plan are 409 ``instance_conflict`` — never a task
-    identity conflict."""
+@pytest.mark.parametrize("pair", ["reference-real", "reference-reference"])
+async def test_two_constructions_in_one_chunk_are_an_instance_conflict(
+    h: Harness, pair: str
+):
+    """One construction per task id per plan, references included: a
+    reference and the task itself, or two references of one id, in one
+    chunk are 409 ``instance_conflict`` — never a task identity conflict."""
     x = item("X")
-    ref = reference(x)
-    down = item("Down", upstreams=[ref, x])
+    first = reference(x, "RefA")
+    second = x if pair == "reference-real" else reference(x, "RefB")
+    down = item("Down", upstreams=[first, second])
     _, plan = await h.planned([down])
     with pytest.raises(Conflict) as exc:
-        await h.register(plan.id, [ref, x, down])
+        await h.register(plan.id, [first, second, down])
     assert exc.value.code == "instance_conflict"
+    assert await h.task_count(x) == 0
+
+
+@pytest.mark.parametrize(
+    "held, brought",
+    [
+        ("real", "reference"),
+        ("reference", "real"),
+        ("reference", "other-reference"),
+    ],
+)
+async def test_second_construction_via_yield_is_an_instance_conflict(
+    h: Harness, held: str, brought: str
+):
+    """The same rule when a yield brings the second construction of an id
+    the plan already holds: 409 ``instance_conflict``, and the member is
+    unchanged."""
+    x = item("X")
+    constructions = {
+        "real": x,
+        "reference": reference(x, "RefA"),
+        "other-reference": reference(x, "RefB"),
+    }
+    member = constructions[held]
+    parent = item("Parent")
+    holder = item("Holder", upstreams=[member])
+    _, plan = await h.planned([parent, holder], [member, holder, parent])
+    execution = await h.start(plan.id, parent)
+    child = item("Child", upstreams=[constructions[brought]])
+    with pytest.raises(Conflict) as exc:
+        await h.yield_(
+            plan.id, parent, execution, [constructions[brought], child], [child]
+        )
+    assert exc.value.code == "instance_conflict"
+    members = await h.members(plan.id)
+    assert members[x.task_id]["instance_hash"] == member.instance_hash
+    assert child.task_id not in members
+
+
+async def test_different_plans_may_use_different_constructions(h: Harness):
+    """Across plans and builds the rule does not apply: one build holds the
+    real task, another a reference to it, a third another reference."""
+    x = item("X")
+    await h.planned([x], [observed(x, True)])
+    await referencing_build(h, reference(x, "RefA"), "DownA")
+    await referencing_build(h, reference(x, "RefB"), "DownB")
+    assert (await h.task(x))["status"] == "completed"
 
 
 async def test_racing_real_registrations_over_a_provisional_row(

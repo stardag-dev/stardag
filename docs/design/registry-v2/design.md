@@ -644,9 +644,13 @@ task itself and its id is unchanged. These rules make that safe:
 - **Never scheduled.** The instance lands expanded with no edges, and the
   frontier and the claim never hand it out (see "The runnable rule").
 
-A plan still holds one instance per completion, so a plan holding both a
-reference and the task it references is 409 `instance_conflict`, as for any
-two instances of one completion.
+**One construction per task id per plan, references included.** A
+reference is a construction of its id like any other, so a plan holding a
+reference and the task it references, or two references of one id, is 409
+`instance_conflict` — in one chunk, or when a yield or later chunk brings
+the second one. Different plans and builds may use different constructions
+of one id: the identity and provisional rules above are per task, not per
+plan.
 
 **Static phase.** The driver (bootstrap, resident engine, or a rollover tick)
 walks the DAG from the root instances under its scope. The walk stops at
