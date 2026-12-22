@@ -408,9 +408,11 @@ sd.build(report)
 
 - **Its id is `task_id`**, and in a parent's hash it contributes exactly what the real task did,
   so downstream ids are unchanged. `description` and added fields change no id.
-- **Checked up front.** Every build path checks every reference before registering or running
-  anything; an incomplete one fails the build with `sd.ReferenceIncompleteError` (naming each).
-  As a build root it is only checked, never registered as a root.
+- **Checked up front.** Every build path checks the references its discovery reaches before
+  registering or running anything; an incomplete one fails the build with
+  `sd.ReferenceIncompleteError` (naming each). Discovery stops at a complete task, so a
+  reference behind one is not checked (that build does not need it); `register_all=True` walks
+  through complete tasks. As a build root it is only checked, never registered as a root.
 - **Static only.** Declare it in a `requires()` (or a field one returns) or pass it as a root.
   A `run()` that yields one fails that task with `sd.ReferenceYieldedError` (also a
   `TypeError`); one reached through the closure of a yielded task is refused too, unless the

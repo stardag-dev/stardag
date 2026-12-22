@@ -90,7 +90,11 @@ configured registry otherwise talks to whatever the developer's default profile 
 too), an offline config with a local default target root, and the registry provider reset (to
 a `NoOpRegistry`; restored on exit). It also hides `~/.modal.toml` unless a live Modal tier is
 requested. `stardag.testing.no_http_requests()` makes any httpx (and aiohttp) request raise,
-a tripwire for code meant to stay offline. Typical `conftest.py`:
+a tripwire for code meant to stay offline. Two limits: providers are overridden in-process
+only, so run subprocesses with `STARDAG_NO_REGISTRY=1`; and a test that reloads config still
+reads a genuine project config (`.stardag/config.toml` in the working directory or an ancestor),
+so `chdir` to a temp directory or call `load_config(use_project_config=False)`. Typical
+`conftest.py`:
 
 ```python
 import pytest
