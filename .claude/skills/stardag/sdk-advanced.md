@@ -83,6 +83,28 @@ def test_my_task():
 
 This is the recommended way to test task logic. It avoids touching real target roots or the registry.
 
+**Isolating a whole suite from the developer's config.** A test that builds with the
+configured registry otherwise talks to whatever the developer's default profile points at.
+`stardag.testing.hermetic_stardag_config(root)` runs the enclosed code offline: every
+`STARDAG_*` variable unset, `HOME` pointed at an empty directory under `root` (subprocesses
+too), an offline config with a local default target root, and the registry provider reset (to
+a `NoOpRegistry`; restored on exit). It also hides `~/.modal.toml` unless a live Modal tier is
+requested. `stardag.testing.no_http_requests()` makes any httpx (and aiohttp) request raise,
+a tripwire for code meant to stay offline. Typical `conftest.py`:
+
+```python
+import pytest
+from stardag.testing import hermetic_stardag_config
+
+
+@pytest.fixture(autouse=True)
+def _hermetic(tmp_path):
+    with hermetic_stardag_config(tmp_path):
+        yield
+```
+
+Other fixtures (`test_harness`, `InMemoryRegistry`) override on top of it.
+
 ## Async Support
 
 Tasks support both sync and async execution. The framework automatically bridges between them.
@@ -144,6 +166,12 @@ class DynamicTask(sd.Task[list[dict]]):
 
 Since 0.31.0, a yield of any size registers: the SDK splits a yield and its static closure across as many
 registry requests as it needs. `yield []` sends nothing and the generator carries on.
+
+**Never yield a completed task reference** (`sd.CompletedTaskReferenceABC`): references are
+static only, and a yield holding one fails the task with `sd.ReferenceYieldedError`. Yield
+`MyTask.ref(...)` or an external task (`sd.CompletedExternalTaskABC`) instead; a missing
+external task fails the yielding task with `sd.ExternalTaskIncompleteError`. See
+[sdk-core.md](sdk-core.md#completed-task-references-and-external-tasks).
 
 Async variant:
 
@@ -523,6 +551,13 @@ from stardag.exceptions import (
     TokenExpiredError,     # Auth token expiration
     InstanceConflictError,       # One task id constructed twice in one build
     UnstableSerializationError,  # A field whose dump is not a fixed point
+    # Completed task references and external tasks (see sdk-core.md):
+    TaskNotRunnableError,         # run() on a reference or an external task
+    ReferenceIncompleteError,     # a build holds references whose complete() is false
+    ReferenceBlockedError,        # a real class registered the task; the registry says not done
+    ReferenceYieldedError,        # a run() yielded a reference (also a TypeError)
+    ExternalTaskIncompleteError,  # an external task's asset does not exist
+    ReferencesUnsupportedError,   # the registry predates references (server < 0.11): upgrade it
     # Raised BY a task, not caught: "I checkpointed, run me again".
     ResumableInterruption,
     # Raised BY a task that was told to stop (see Cooperative cancellation).

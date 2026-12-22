@@ -100,6 +100,15 @@ read back in compat mode. Pick the handle by use:
 | Ad hoc (a notebook loading an asset already built in this env)                           | `MyTask.ref(task_id, instance_id=...)` (lazy) or `MyTask.from_registry(...)` (eager) |
 | A body you hold yourself (`instances[i].body` of `tasks show --json`, `instance_body()`) | `sd.task_from_body(body, expected_task_id=...)`                                      |
 
+When the real class cannot be used, neither handle above works (both rebuild the real
+task). Two task classes stand in instead — see
+[Completed Task References and External Tasks](#completed-task-references-and-external-tasks):
+
+| Use                                                                           | Handle                                                                |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| A built task whose class is **gone** (deleted, renamed, fields moved on)      | subclass `sd.CompletedTaskReferenceABC`: same id, same downstream ids |
+| An asset that **never was a Stardag task** (a table, files a vendor delivers) | subclass `sd.CompletedExternalTaskABC`: its parameters give its id    |
+
 Key instances should also be **registered and annotated in the production
 environment** (or whichever matters) so they stay searchable there: the
 registry is the record of what ran, the store a reviewed, immutable copy.
@@ -160,7 +169,8 @@ model.hydrate()                     # -> TrainedModel; model.load() delegates
 `Task[LoadedT]`: pyright accepts it as `sd.TaskLoads[LoadedT]`. Builds
 replace every reference with its hydrated task before registering;
 `sd.resolve_refs(tasks)` does it outside a build. `sd.AliasTask` is
-deprecated in favour of it.
+deprecated in favour of it (or, when the referenced class is gone, of a
+completed task reference).
 
 - A reference is a placeholder, not a proxy: read parameters off
   `ref.hydrate()`; `ref.model_copy(update=...)` is refused (derive from
@@ -179,6 +189,9 @@ deprecated in favour of it.
   `sd.task_from_store(MyTask, task_id, ...)`, or rename the field.
 - `sd.TaskRef` is the typed reference now; the old name/version/id/slug
   dataclass is `sd.TaskSlug`.
+- A `TaskRef` pinned to an instance a completed task reference registered
+  is refused at hydration (a `TaskRef` names the real class), and unpinned
+  selection never picks such an instance (see below).
 
 ### The Committed Task Store (Pinned, Long-Lived Instances)
 
@@ -361,6 +374,92 @@ sd.build_sequential(task)          # Sync
 await sd.build_sequential_aio(task)  # Async
 ```
 
+### Completed Task References and External Tasks
+
+Both are ordinary task classes (define them in an importable module; workers rehydrate them from
+their body, nothing pickled), have no upstreams and are **never run**: `run()` raises
+`sd.TaskNotRunnableError`. Make either loadable by also subclassing `sd.LoadableTask[T]` and
+implementing `load()`; it then fits `sd.TaskLoads[T]`.
+
+**`sd.CompletedTaskReferenceABC`** — a task that was built (here or elsewhere) whose producing
+class is gone, depended on by its id:
+
+```python
+from stardag.target.serialize import get_serializer
+
+
+class ScoresOutput(sd.CompletedTaskReferenceABC, sd.LoadableTask[list[int]]):
+    """The output of the removed ``Scores`` task, by URI."""
+
+    uri: str  # any extra field is kept in the instance body only; never in an id
+
+    def complete(self) -> bool:            # or complete_aio(); the other delegates
+        return sd.get_file_target(self.uri).exists()
+
+    def load(self) -> list[int]:
+        return get_serializer(list[int]).load(sd.get_file_target(self.uri))
+
+
+# OLD_ID, OLD_URI: the removed task's id and target URI (UI / `stardag tasks list`)
+scores = ScoresOutput(task_id=OLD_ID, uri=OLD_URI, description="2025 scores")
+report = Report(scores=scores)   # same id as Report(scores=<the old Scores task>)
+sd.build(report)
+```
+
+- **Its id is `task_id`**, and in a parent's hash it contributes exactly what the real task did,
+  so downstream ids are unchanged. `description` and added fields change no id.
+- **Checked up front.** Every build path checks every reference before registering or running
+  anything; an incomplete one fails the build with `sd.ReferenceIncompleteError` (naming each).
+  As a build root it is only checked, never registered as a root.
+- **Static only.** Declare it in a `requires()` (or a field one returns) or pass it as a root.
+  A `run()` that yields one fails that task with `sd.ReferenceYieldedError` (also a
+  `TypeError`); one reached through the closure of a yielded task is refused too, unless the
+  same reference is a registered member of the build's static plan. Modal workers and
+  process-pool subprocesses do not know the static plan and refuse every such reference. For a
+  dynamic dependency yield `MyTask.ref(...)` or an external task instead.
+- **One construction per task id**: a reference and the real task, or two references to one id,
+  in one build raise `sd.InstanceConflictError`. Different builds may use different ones.
+- **The registry does not let a reference overrule a real class.** Its own `complete()` counts
+  as the task's completion only while no real task class has registered that task. If one has,
+  and the registry does not hold it completed (an invalidation, say), the build fails right
+  after registration, before any work, with `sd.ReferenceBlockedError`. Build the real task, or
+  pass `allow_reference_completion=True` (`sd.build` / `build_aio`, the sequential builds,
+  `sd.register`, the Prefect builds, `StardagApp.build_trigger`) to accept the reference's check
+  for that build. A resume keeps the build's own value; `True` on a build created without it
+  raises `ValueError`.
+- `sd.register` refuses a reference among its tasks (it returns one handle per task, and a
+  reference has none): register its dependants.
+- **Needs registry server ≥ 0.11.** An older registry refuses a reference item (422), and the
+  build fails with `sd.ReferencesUnsupportedError`: upgrade the registry. Builds without
+  references send nothing new and work against older servers.
+- Unpinned instance selection (`from_registry`, unpinned `ref`, `stardag tasks ref`,
+  `tasks check`) skips instances a reference registered: their body is not the task's.
+
+**`sd.CompletedExternalTaskABC`** — an asset another system produces, as a task identified by
+its parameters:
+
+```python
+class ClosingPrice(sd.CompletedExternalTaskABC, sd.LoadableTask[float]):
+    day: str                               # parameters are the identity, like any task
+
+    def _complete(self) -> bool:           # or _complete_aio()
+        return price_table_has(self.day)
+
+    def load(self) -> float:
+        return read_price(self.day)
+```
+
+- `complete()` is final: it returns `True` or raises `sd.ExternalTaskIncompleteError`, so a
+  missing asset in the static DAG fails the build at discovery, before its dependants run. A
+  yielded one (external tasks stay yieldable) fails the yielding task.
+- Its `complete()` must stay the ABC's: a class that overrides it, or lists another task class
+  first (`class X(sd.Task[int], sd.CompletedExternalTaskABC)`), is refused at construction
+  (`TypeError`).
+- It registers like any task.
+
+`stardag tasks check` reports a missing external task as not complete, and
+`stardag build --dry-run` lists incomplete external tasks and references as failing the build.
+
 ### Build Options
 
 All four build functions share these keyword arguments:
@@ -389,6 +488,8 @@ print(summary.build_id)
 - **`claim_config=`** (`stardag.build.ClaimConfig`): how claims are waited on and renewed.
 - **`registry=`**: default is the configured registry; with none (`NoOpRegistry`) the build is
   purely local — no plan, no claims.
+- **`allow_reference_completion=True`**: accept completed task references' own checks for
+  tasks a real class registered (see above). Sent on build creation only when true.
 - **`on_registry_failure="warn"`** carries on through a registry _outage_; a _refusal_ (an
   instance conflict, a reserved settings key) always raises.
 

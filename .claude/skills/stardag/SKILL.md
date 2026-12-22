@@ -82,6 +82,10 @@ print(root.load())  # 45
   `MyTask.ref(...)` / `from_registry`. Register and tag key instances in production
   (`sd.register`, `stardag tasks annotate`); find them with `stardag tasks list --tag`; pin with
   `stardag tasks ref <id> [--write]`. See [sdk-core.md](sdk-core.md#referring-to-existing-tasks-which-handle).
+  **The class is gone**: subclass `sd.CompletedTaskReferenceABC` (same id, same downstream ids;
+  static only, never yielded). **Never a Stardag task** (an external table/file): subclass
+  `sd.CompletedExternalTaskABC`. Both are never run; see
+  [sdk-core.md](sdk-core.md#completed-task-references-and-external-tasks).
 
 ## Three-Tier API Design
 
@@ -122,7 +126,9 @@ MyTask.ref(task_id, instance_id=...)  # Typed reference to a registered task (ad
 sd.task_ref(MyTask, task_id, instance_id=...)  # Same, for a class whose field shadows ref
 sd.resolve_refs(tasks)  # Hydrate every TaskRef in a DAG (builds do this)
 sd.clear_hydration_memo()  # Forget memoized hydrations (tests; re-choose unpinned refs)
-sd.AliasTask[T]         # Deprecated: use MyTask.ref
+sd.CompletedTaskReferenceABC  # A built task whose class is gone, by task_id (implement complete())
+sd.CompletedExternalTaskABC   # An asset another system produces (implement _complete())
+sd.AliasTask[T]         # Deprecated: use MyTask.ref, or a completed task reference
 sd.LoadValidator[T]     # Automatic validation on _save() and load()
 
 # Decorators & Types
@@ -144,6 +150,7 @@ sd.build_aio(tasks)     # Async concurrent build
 sd.build_sequential()   # Sequential (debugging)
 sd.register(tasks, tags=[...], task_description=...)  # Register without running -> [TaskRef]
 sd.build(tasks, plan_only=True)  # Same, returns a BuildSummary (status REGISTERED)
+sd.build(tasks, allow_reference_completion=True)  # Accept references' own checks for this build
 
 # Targets
 sd.get_file_target(relpath)       # File target factory
@@ -175,6 +182,7 @@ from stardag.artifact import MarkdownArtifact, JSONArtifact
 
 # Testing
 from stardag.testing import test_harness, InMemoryRegistry
+from stardag.testing import hermetic_stardag_config, no_http_requests  # suite isolation, HTTP tripwire
 
 # Exceptions
 # (a task class with neither run() nor run_aio() raises TaskImplementationError when it is
@@ -184,6 +192,12 @@ sd.InstanceConflictError           # Two constructions of one task id in one bui
 sd.TaskRefHydrationError           # A Task.ref could not be hydrated (outage: TaskRefRegistryUnavailableError)
 sd.TaskRefNotHydratedError         # Serializing a task that still holds an unhydrated ref
 sd.PlanOnlyUnsupportedError        # sd.register against a registry without plan-only builds
+sd.TaskNotRunnableError            # run() on a completed task reference or external task
+sd.ReferenceIncompleteError        # A build holds references whose complete() is false
+sd.ReferenceBlockedError           # A real class registered the referenced task; not completed
+sd.ReferenceYieldedError           # A run() yielded a reference (references are static only)
+sd.ExternalTaskIncompleteError     # An external task's asset does not exist
+sd.ReferencesUnsupportedError      # The registry predates references (server < 0.11)
 sd.UnstableSerializationError      # A field whose dump is not a fixed point
 sd.ResumableInterruption           # The one you RAISE, after checkpointing
 from stardag.integration.modal import MODAL_INTERRUPTIONS  # what to catch
