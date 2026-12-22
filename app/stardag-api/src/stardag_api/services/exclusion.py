@@ -3,7 +3,10 @@
 See design.md, "The runnable rule" (skip-blocked, exclusion, a failed
 discovery job) and the ``plan_member`` entity. Both walk **instance
 edges within one plan** — edges belong to the instance, membership to the
-plan, so a walk only ever steps between members.
+plan, so a walk only ever steps between members. A step from a member
+follows the edges into every instance of its task in the scope, so an edge
+to an instance the member shadows (a completed task reference beside it,
+``shadowing.py``) propagates like one to the member.
 
 - **Skip-blocked** (v1's recursive walk, re-keyed): seeds are the active
   plan's non-excluded members whose task is FAILED, CANCELLED or SKIPPED;
@@ -49,6 +52,7 @@ from stardag_api.models.base import utc_now
 from stardag_api.services import event_log
 from stardag_api.services.builds import active_plan, fail_locked_build
 from stardag_api.services.errors import Conflict
+from stardag_api.services.shadowing import edges_from_task
 from stardag_api.services.event_log import EventClock
 from stardag_api.services.registration import get_plan, lock_build
 from stardag_api.services.transitions import (
@@ -101,7 +105,7 @@ _BLOCKED_MEMBERS = text(
         UNION
         SELECT d.instance_id
         FROM blocked b
-        JOIN task_instance_dependency e ON e.upstream_instance_id = b.instance_id
+        {edges_from_task("b.instance_id")}
         JOIN plan_member d
           ON d.plan_id = :plan AND d.instance_id = e.downstream_instance_id
         JOIN task t ON t.id = d.task_pk
@@ -172,7 +176,7 @@ async def skip_blocked(
 # ---------------------------------------------------------------------------
 
 _EXCLUSION_CASCADE = text(
-    """
+    f"""
     WITH RECURSIVE excluded(instance_id) AS (
         SELECT m.instance_id
         FROM plan_member m JOIN task t ON t.id = m.task_pk
@@ -181,7 +185,7 @@ _EXCLUSION_CASCADE = text(
         UNION
         SELECT d.instance_id
         FROM excluded x
-        JOIN task_instance_dependency e ON e.upstream_instance_id = x.instance_id
+        {edges_from_task("x.instance_id")}
         JOIN plan_member d
           ON d.plan_id = :plan AND d.instance_id = e.downstream_instance_id
         JOIN task t ON t.id = d.task_pk
@@ -202,7 +206,7 @@ _EXCLUSION_CASCADE = text(
 #: cascade can reach, so it can be locked before the cascade reads any
 #: status.
 _EXCLUSION_REACH = text(
-    """
+    f"""
     WITH RECURSIVE reach(instance_id) AS (
         SELECT m.instance_id
         FROM plan_member m
@@ -211,7 +215,7 @@ _EXCLUSION_REACH = text(
         UNION
         SELECT d.instance_id
         FROM reach r
-        JOIN task_instance_dependency e ON e.upstream_instance_id = r.instance_id
+        {edges_from_task("r.instance_id")}
         JOIN plan_member d
           ON d.plan_id = :plan AND d.instance_id = e.downstream_instance_id
     )

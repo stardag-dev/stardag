@@ -248,7 +248,8 @@ async def plan_graph(
     session: AsyncSession, environment_id: UUID, plan_id: UUID
 ) -> PlanGraph:
     """The plan's members in ``task_id`` order, and the edges whose two ends
-    are both member instances."""
+    are both members (an upstream end matched by task, so an edge to an
+    instance a member shadows is drawn to the member)."""
     plan = await get_plan(session, environment_id, plan_id)
     rows = (
         await session.execute(
@@ -276,30 +277,30 @@ async def plan_graph(
     counts = await attempt_counts(session, plan.build_id, [r.task_pk for r in rows])
     downstream = PlanMember.__table__.alias("downstream_member")
     upstream = PlanMember.__table__.alias("upstream_member")
+    upstream_instance = TaskInstance.__table__.alias("upstream_instance")
+    # An edge to an instance a member shadows (a completed task reference
+    # beside it, ``shadowing.py``) is drawn to the member: the upstream end
+    # is matched by task, which is also what the runnable rule gates on.
+    up = upstream.c.instance_id
+    down = TaskInstanceDependency.downstream_instance_id
     edges = (
         await session.execute(
-            select(
-                TaskInstanceDependency.upstream_instance_id,
-                TaskInstanceDependency.downstream_instance_id,
-                TaskInstanceDependency.is_dynamic,
-            )
+            select(up, down, func.bool_or(TaskInstanceDependency.is_dynamic))
             .join(
                 downstream,
-                (
-                    downstream.c.instance_id
-                    == TaskInstanceDependency.downstream_instance_id
-                )
-                & (downstream.c.plan_id == plan.id),
+                (downstream.c.instance_id == down) & (downstream.c.plan_id == plan.id),
+            )
+            .join(
+                upstream_instance,
+                upstream_instance.c.id == TaskInstanceDependency.upstream_instance_id,
             )
             .join(
                 upstream,
-                (upstream.c.instance_id == TaskInstanceDependency.upstream_instance_id)
+                (upstream.c.task_pk == upstream_instance.c.task_pk)
                 & (upstream.c.plan_id == plan.id),
             )
-            .order_by(
-                TaskInstanceDependency.downstream_instance_id,
-                TaskInstanceDependency.upstream_instance_id,
-            )
+            .group_by(up, down)
+            .order_by(down, up)
         )
     ).tuples()
     return PlanGraph(

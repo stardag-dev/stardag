@@ -31,6 +31,7 @@ from stardag_api.services.errors import BadRequest, Conflict
 from stardag_api.services.frontier import REFERENCE_INCOMPLETE
 from stardag_api.services.registration_chunk import _sorted_items, register_items
 from stardag_api.services.registration_tasks import insert_tasks
+from stardag_api.services.transitions import Transition
 from tests.v2_support import ENV, Harness, item, observed, task_ids, utcnow
 
 
@@ -219,17 +220,33 @@ async def test_reference_and_real_in_one_chunk_identity(session_factory):
         assert identity(row) == (expected or own_identity(first_ref))
 
 
-async def test_reference_and_real_in_one_plan_is_an_instance_conflict(h: Harness):
-    """A plan holds one instance per completion, so a reference and the
-    task itself in one plan are 409 ``instance_conflict`` — never a task
-    identity conflict."""
+async def test_reference_and_real_in_one_plan_real_is_the_member(
+    h: Harness, session_factory
+):
+    """A plan holds one member per completion, but a reference beside the
+    task itself is no conflict: in one chunk the real instance is admitted,
+    the reference is accepted and shadowed (never a member), the seal's
+    closure check passes, and the plan graph draws the downstream's edge to
+    the reference as an edge to the member."""
     x = item("X")
     ref = reference(x)
     down = item("Down", upstreams=[ref, x])
-    _, plan = await h.planned([down])
-    with pytest.raises(Conflict) as exc:
-        await h.register(plan.id, [ref, x, down])
-    assert exc.value.code == "instance_conflict"
+    build, plan = await h.planned([down])
+    await h.register(plan.id, [ref, x, down])
+    members = await h.members(plan.id)
+    assert members[x.task_id]["instance_hash"] == x.instance_hash
+    ref_row = await h.instance(plan.deployment_id, ref)
+    assert ref_row is not None and ref_row["is_reference"] is True
+    sealed = await h.seal(plan.id)
+    assert sealed.sealed_at is not None
+    assert (await h.build(build))["status"] == "running"
+    async with session_factory() as s:
+        graph = await plan_reads.plan_graph(s, ENV, plan.id)
+    by_instance = {m.instance_id: m.task_id for m in graph.members}
+    assert {
+        (by_instance[e.downstream_instance_id], by_instance[e.upstream_instance_id])
+        for e in graph.edges
+    } == {(down.task_id, x.task_id)}
 
 
 async def test_racing_real_registrations_over_a_provisional_row(
@@ -540,3 +557,105 @@ async def test_reference_in_a_yield(h: Harness):
     frontier = await h.frontier(build)
     assert task_ids(frontier.runnable) == {child.task_id}
     assert not frontier.blocked and not frontier.discovery_jobs
+
+
+# --------------------------------------------------------------------------
+# A reference beside the member: shadowed, never displacing nor displaced
+# --------------------------------------------------------------------------
+
+
+async def _yielding_plan(h: Harness, members: list[RegistrationItem]):
+    """A sealed plan holding ``members`` plus a root ``Parent`` that is
+    claimed; returns (build, plan, parent, execution)."""
+    parent = item("Parent")
+    roots = [parent] + [m for m in members if not m.is_reference]
+    build, plan = await h.planned(roots, [*members, parent], seal=True)
+    execution = await h.start(plan.id, parent)
+    return build, plan, parent, execution
+
+
+async def test_yielded_reference_beside_a_real_member(h: Harness):
+    """The plan holds the real task; a yield brings a reference to it. The
+    reference is accepted (inserted, its edges recorded) and the member is
+    unchanged. The child depending on the reference is gated on the task:
+    not runnable while it is PENDING, runnable once it completes, and
+    skipped when it fails."""
+    x = item("X")
+    build, plan, parent, execution = await _yielding_plan(h, [x])
+    ref = reference(x)
+    child = item("Child", upstreams=[ref])
+    await h.yield_(plan.id, parent, execution, [ref, child], [child])
+
+    members = await h.members(plan.id)
+    assert members[x.task_id]["instance_hash"] == x.instance_hash
+    ref_row = await h.instance(plan.deployment_id, ref)
+    assert ref_row is not None and ref_row["is_reference"] is True
+    assert (child.instance_hash, ref.instance_hash) in await h.edges(plan.deployment_id)
+    task = await h.task(x)
+    assert (task["identity_provisional"], task["status"]) == (False, "pending")
+    frontier = await h.frontier(build)
+    assert task_ids(frontier.runnable) == {x.task_id}
+    assert not frontier.blocked
+    assert frontier.closure is None or not frontier.closure.conflicts
+
+    # Failure propagates over the edge to the shadowed reference.
+    execution_x = await h.start(plan.id, x)
+    await h.transition(plan.id, x, Transition.fail(execution_x, "boom"))
+    result = await h.skip_blocked(build)
+    assert child.task_id in result.skipped
+
+
+async def test_yielded_reference_gates_until_the_real_member_completes(h: Harness):
+    x = item("X")
+    build, plan, parent, execution = await _yielding_plan(h, [x])
+    ref = reference(x)
+    child = item("Child", upstreams=[ref])
+    await h.yield_(plan.id, parent, execution, [ref, child], [child])
+    assert child.task_id not in task_ids((await h.frontier(build)).runnable)
+    await h.run(plan.id, x)
+    assert task_ids((await h.frontier(build)).runnable) == {child.task_id}
+
+
+async def test_yielded_real_task_beside_a_reference_member(h: Harness):
+    """The plan holds a reference; a yield brings the real task (seen
+    missing). The real instance is accepted and its identity and
+    observation apply to the task, but the member stays the reference: it
+    is never runnable nor a discovery job, it is blocked, a claim on it is
+    409, and the child depending on the real instance is gated on the
+    task."""
+    x = item("X")
+    ref = reference(x)
+    down = item("Down", upstreams=[ref])
+    build, plan, parent, execution = await _yielding_plan(h, [ref, down])
+    real = observed(x, False)
+    child = item("Child", upstreams=[x])
+    await h.yield_(plan.id, parent, execution, [real, child], [child])
+
+    members = await h.members(plan.id)
+    assert members[x.task_id]["instance_hash"] == ref.instance_hash
+    real_row = await h.instance(plan.deployment_id, x)
+    assert real_row is not None and real_row["is_reference"] is False
+    task = await h.task(x)
+    assert (task["identity_provisional"], task["status"]) == (False, "pending")
+
+    frontier = await h.frontier(build)
+    assert x.task_id not in task_ids(frontier.runnable)
+    assert x.task_id not in task_ids(frontier.discovery_jobs)
+    assert task_ids(frontier.blocked) == {x.task_id}
+    assert not {down.task_id, child.task_id} & task_ids(frontier.runnable)
+    assert frontier.closure is None or not frontier.closure.conflicts
+    with pytest.raises(Conflict) as exc:
+        await h.start(plan.id, ref)
+    assert exc.value.code == "reference_not_runnable"
+
+
+async def test_two_real_instances_still_conflict(h: Harness):
+    """Real against real is unchanged: 409 ``instance_conflict``."""
+    x = item("X", extra={"a": 1})
+    other = item("X", extra={"a": 2})
+    assert other.task_id == x.task_id and other.instance_hash != x.instance_hash
+    _, plan, parent, execution = await _yielding_plan(h, [x])
+    child = item("Child", upstreams=[other])
+    with pytest.raises(Conflict) as exc:
+        await h.yield_(plan.id, parent, execution, [other, child], [child])
+    assert exc.value.code == "instance_conflict"

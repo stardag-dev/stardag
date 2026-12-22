@@ -644,9 +644,27 @@ task itself and its id is unchanged. These rules make that safe:
 - **Never scheduled.** The instance lands expanded with no edges, and the
   frontier and the claim never hand it out (see "The runnable rule").
 
-A plan still holds one instance per completion, so a plan holding both a
-reference and the task it references is 409 `instance_conflict`, as for any
-two instances of one completion.
+**A reference beside the member: shadowed.** A plan holds one member per
+completion, and another instance of a held completion is 409
+`instance_conflict` — except when either the held instance or the other one
+is a reference. Then the other instance is accepted (inserted, its edges
+recorded) and the member is left unchanged: in a plan, the first settled
+construction of an id wins, and a reference never displaces nor is
+displaced. (Within one statement a real instance is admitted before a
+reference of the same task.) The non-member instance is **shadowed** by the
+member. A yield that brings a reference to a task the plan holds, or the
+real task where the plan holds a reference, therefore lands rather than
+failing its parent; real against real is 409 as before.
+
+Gating is unchanged, because the runnable rule reads an upstream's _task_
+status: a downstream's edge to the shadowed instance gates exactly as an
+edge to the member would. The walks over a plan's edges treat a shadowed
+instance as its member: the closure step neither admits it nor walks past
+it, the seal's closure check does not count an edge to it as open,
+skip-blocked and the exclusion cascade step from a member to every instance
+of its task in the scope, and the plan graph draws the edge to the member.
+A reference member stays never runnable whatever real instance lands
+beside it.
 
 **Static phase.** The driver (bootstrap, resident engine, or a rollover tick)
 walks the DAG from the root instances under its scope. The walk stops at
@@ -682,7 +700,8 @@ POST /plans/{plan_id}/members   (chunk, ≤1000 items, post-order, sorted within
                      edges only grow, and a within-scope divergence is a contract breach that
                      over-gates (v1's rule)
      expanded_at     set when declared_upstreams is a list (possibly empty); untouched when null
-     plan_member     insert-if-absent by (plan_id, task_pk); 409 instance_conflict otherwise
+     plan_member     insert-if-absent by (plan_id, task_pk); 409 instance_conflict otherwise,
+                     unless either instance is a reference (shadowed, above)
      status          observed_complete = true and no live claim -> COMPLETED (TASK_OBSERVED_COMPLETE);
                      if the task was RUNNING with a lapsed claim, that claim is closed on the ledger
                      first (claim_outcome = lapsed) — whatever moves a task off RUNNING closes the
@@ -888,7 +907,9 @@ downstream against a target that no longer exists (S39).
 
 Blocked-by-failure propagation (`skip-blocked`) is the same recursive walk
 as v1, over instance edges within the plan; exclusion propagates the same
-way.
+way. Both step from a member over the edges into any instance of its task
+in the scope, so an edge to an instance the member shadows (a reference
+beside it) propagates like one to the member.
 
 **Build status** stays a stored column driven by build events, as in v1
 (a repeat of the current state is a no-op), except that a terminal build

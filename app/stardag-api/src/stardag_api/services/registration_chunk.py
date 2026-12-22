@@ -427,7 +427,12 @@ async def admit_members(
 ) -> tuple[int, list[dict[str, Any]]]:
     """Insert members ``(task_id, task_pk, instance_id, body)``, in ``task_id``
     order, in one statement; a completion the plan holds under another
-    instance is 409 ``instance_conflict``. Rows whose instance is in
+    instance is 409 ``instance_conflict`` — unless either instance is a
+    completed task reference, which is accepted and left a non-member
+    (*shadowed*, ``shadowing.py``): the first settled construction wins, and
+    a reference never displaces nor is displaced. Within the statement a
+    real instance goes before a reference of the same task. Rows whose
+    instance is in
     ``dynamic_instances`` are admitted ``dynamic`` (a yield's children).
     Queues TASK_PENDING / TASK_REFERENCED for every member actually
     inserted. Returns how many were, and those events."""
@@ -438,7 +443,17 @@ async def admit_members(
         return AdmittedBy.DYNAMIC if instance_id in dynamic_instances else admitted_by
 
     created = set(tasks_created)
-    ordered = sorted(rows, key=lambda r: r[0])
+    references = set(
+        (
+            await session.scalars(
+                select(TaskInstance.id).where(
+                    TaskInstance.id.in_({r[2] for r in rows}),
+                    TaskInstance.is_reference,
+                )
+            )
+        ).all()
+    )
+    ordered = sorted(rows, key=lambda r: (r[0], r[2] in references))
     # Keyed by (task, instance): two instances of one completion in one
     # statement insert one row, and the other must be seen as refused.
     inserted = set(
@@ -472,11 +487,14 @@ async def admit_members(
     held_rows = [r for r in ordered if (r[1], r[2]) not in inserted]
     if held_rows:
         held = {
-            task_pk: (instance_id, body)
-            for task_pk, instance_id, body in (
+            task_pk: (instance_id, body, is_ref)
+            for task_pk, instance_id, body, is_ref in (
                 await session.execute(
                     select(
-                        PlanMember.task_pk, PlanMember.instance_id, TaskInstance.body
+                        PlanMember.task_pk,
+                        PlanMember.instance_id,
+                        TaskInstance.body,
+                        TaskInstance.is_reference,
                     )
                     .join(TaskInstance, TaskInstance.id == PlanMember.instance_id)
                     .where(
@@ -487,8 +505,10 @@ async def admit_members(
             ).tuples()
         }
         for task_id, task_pk, instance_id, body in held_rows:
-            member_instance, member_body = held[task_pk]
-            if member_instance != instance_id:
+            member_instance, member_body, member_is_ref = held[task_pk]
+            if member_instance != instance_id and not (
+                member_is_ref or instance_id in references
+            ):
                 raise _instance_conflict(
                     task_id,
                     member_body,
@@ -537,6 +557,7 @@ async def _insert_edges(
                 TaskInstance.id,
                 TaskInstance.task_pk,
                 TaskInstance.body,
+                TaskInstance.is_reference,
                 Task.task_id,
             )
             .join(Task, Task.id == TaskInstance.task_pk)
@@ -628,10 +649,18 @@ async def _insert_edges(
         for row in upstream.values()
         if row.task_pk not in in_chunk
     ]
-    # An upstream sharing a completion with a chunk item must be that item.
+    # An upstream sharing a completion with a chunk item must be that item,
+    # unless either is a completed task reference (``shadowing.py``).
     for row in upstream.values():
         if row.task_pk in in_chunk and chunk.instance_id.get(row.instance_hash) is None:
-            item = next(i for i in chunk.items if i.task_id == row.task_id)
+            real = [
+                i
+                for i in chunk.items
+                if i.task_id == row.task_id and not i.is_reference
+            ]
+            if row.is_reference or not real:
+                continue
+            item = real[0]
             raise _instance_conflict(
                 row.task_id,
                 item.body,
