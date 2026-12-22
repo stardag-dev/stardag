@@ -48,7 +48,7 @@ class ProducedReference(sd.CompletedTaskReferenceABC, sd.LoadableTask[int]):
 
 
 class Row(sd.CompletedTaskReferenceABC, sd.LoadableTask[int]):
-    """An asset Stardag did not build: a row, checked in memory."""
+    """A built task's output kept as a row, checked in memory, its class gone."""
 
     key: str
 
@@ -309,7 +309,7 @@ def test_reference_and_real_task_share_downstream_ids_through_a_build(
     assert {b["__name"] for b in bodies} == {"Produced", "ProducedReference"}
 
 
-def test_an_unregistered_id_works_and_a_later_real_registration_takes_over(
+def test_a_task_built_but_never_registered_here_and_a_later_real_registration(
     default_in_memory_fs_target: Target,
 ):
     registry = InMemoryRegistry()

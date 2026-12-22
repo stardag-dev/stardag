@@ -190,23 +190,42 @@ class PlanOnlyUnsupportedError(StardagError):
     request. Upgrade the registry; nothing was registered."""
 
 
-class ReferenceNotRunnableError(StardagError):
-    """A completed task reference (``sd.CompletedTaskReferenceABC``) was
-    asked to run. A reference names a task that is already built; a build
-    checks it and never schedules it, so reaching ``run()`` is a defect in
-    whatever handed it over, and never succeeds silently."""
+class TaskNotRunnableError(StardagError):
+    """A task that stands for an output that already exists was asked to
+    run: a completed task reference (``sd.CompletedTaskReferenceABC``) or a
+    completed external task (``sd.CompletedExternalTaskABC``). A build only
+    checks such a task and never schedules it, so reaching ``run()`` is a
+    defect in whatever handed it over, and never succeeds silently."""
 
     def __init__(self, task_class: str, task_id: str):
         self.task_class = task_class
         self.task_id = task_id
         super().__init__(
-            f"{task_class} {task_id} is a completed task reference and cannot "
-            "be run: it names a task that is already built."
+            f"{task_class} {task_id} cannot be run: it stands for an output "
+            "that already exists, which a build only checks."
         )
 
     def __reduce__(self) -> Any:
         # Pickled across processes (a worker's failure); rebuilt from the
         # constructor's own arguments, not the message.
+        return (type(self), (self.task_class, self.task_id))
+
+
+class ExternalTaskIncompleteError(StardagError):
+    """A completed external task (``sd.CompletedExternalTaskABC``) was
+    checked and its asset does not exist. Raised by its ``complete()``, so a
+    build fails at discovery, before the task's dependants run."""
+
+    def __init__(self, task_class: str, task_id: str):
+        self.task_class = task_class
+        self.task_id = task_id
+        super().__init__(
+            f"{task_class} {task_id} is an external task and its asset does "
+            "not exist: Stardag never builds it. Make the asset exist (or fix "
+            "the task's _complete())."
+        )
+
+    def __reduce__(self) -> Any:
         return (type(self), (self.task_class, self.task_id))
 
 

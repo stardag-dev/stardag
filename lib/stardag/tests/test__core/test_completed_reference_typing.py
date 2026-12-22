@@ -1,5 +1,6 @@
 # pyright: reportUnnecessaryTypeIgnoreComment=true
-"""Static typing of ``sd.CompletedTaskReferenceABC``, checked by pyright
+"""Static typing of ``sd.CompletedTaskReferenceABC`` and
+``sd.CompletedExternalTaskABC``, checked by pyright
 (pre-commit runs it over ``tests``). Each ``assert_type`` must hold, and
 each negative case must be an error: its ``pyright: ignore`` would otherwise
 be reported as unnecessary (``reportUnnecessaryTypeIgnoreComment``).
@@ -61,7 +62,27 @@ class OverridesRequires(sd.CompletedTaskReferenceABC):
         return None
 
 
+class IntExternal(sd.CompletedExternalTaskABC, sd.LoadableTask[int]):
+    uri: str
+
+    def _complete(self) -> bool:
+        return True
+
+    def load(self) -> int:
+        return 1
+
+
+class OverridesComplete(sd.CompletedExternalTaskABC):
+    def complete(self) -> bool:  # pyright: ignore[reportIncompatibleMethodOverride]
+        return True
+
+
 def check_types() -> None:
+    external = IntExternal(uri="s3://b/k")
+    assert_type(external.load(), int)
+    NeedsInt(number=external)
+    NeedsStr(text=external)  # pyright: ignore[reportArgumentType]
+
     ref = IntReference(task_id=ID)
     assert_type(ref.load(), int)
     assert_type(ref.id, UUID)

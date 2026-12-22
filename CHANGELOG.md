@@ -9,9 +9,9 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
 ### SDK
 
 - **New: `sd.CompletedTaskReferenceABC`, completed task references**
-  (STA-191). Depend on a task that is already built, or on an asset Stardag
-  did not build, by its task id, with unchanged downstream ids, and without
-  the class that produced it. `MyTask.ref(...)` rebuilds the real task and
+  (STA-191). Depend on a task that was built (here or elsewhere) by its task
+  id, with unchanged downstream ids, when the class that produced it is gone
+  or no longer validates its stored body. `MyTask.ref(...)` rebuilds the real task and
   so needs its class; a completed task reference does not. A subclass
   implements `complete()` (or `complete_aio()`), and optionally `load()` by
   also subclassing `sd.LoadableTask[T]`, which makes it fit
@@ -19,10 +19,18 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   and any the subclass adds) is kept in the instance body only. It is an
   ordinary task class, so workers rehydrate it from its body; no pickled
   types, unlike `AliasTask`.
+- **New: `sd.CompletedExternalTaskABC`, external tasks** (STA-191). An
+  asset another system produces, as an ordinary task: its parameters (a
+  URI, a table name) identify it and give its id. It has no upstreams and
+  is never run (`sd.TaskNotRunnableError`). A subclass implements
+  `_complete()` (or `_complete_aio()`); the final `complete()` raises
+  `sd.ExternalTaskIncompleteError` when the asset is missing, so a build
+  fails at discovery, before anything depending on it runs. Loadable by
+  also subclassing `sd.LoadableTask[T]`.
 - A reference is never run. Every build path treats it as a leaf and
   checks it before registering or running anything; an incomplete one fails
   the build up front with `sd.ReferenceIncompleteError`, naming each
-  incomplete reference. `run()` raises `sd.ReferenceNotRunnableError`. A
+  incomplete reference. `run()` raises `sd.TaskNotRunnableError`. A
   reference given as a build root is only checked, never registered as a
   root; a build of complete references only has nothing to do.
 - **A reference completes only a task no real class registered.** The

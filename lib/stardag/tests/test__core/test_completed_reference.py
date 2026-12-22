@@ -44,7 +44,8 @@ class ProducedReference(sd.CompletedTaskReferenceABC, sd.LoadableTask[int]):
 
 
 class RowExists(sd.CompletedTaskReferenceABC, sd.LoadableTask[dict[str, int]]):
-    """A non-file asset: a row in a table, checked and loaded in memory."""
+    """A built task's output kept as a row in a table (not a file), checked
+    and loaded in memory."""
 
     key: str
 
@@ -167,15 +168,15 @@ class TestBehaviour:
 
     async def test_running_it_raises(self):
         ref = RowExists(task_id=uuid4(), key="k")
-        with pytest.raises(sd.ReferenceNotRunnableError) as excinfo:
+        with pytest.raises(sd.TaskNotRunnableError) as excinfo:
             ref.run()
         assert excinfo.value.task_class == "RowExists"
         assert excinfo.value.task_id == str(ref.task_id)
-        with pytest.raises(sd.ReferenceNotRunnableError):
+        with pytest.raises(sd.TaskNotRunnableError):
             await ref.run_aio()
 
     def test_the_run_error_pickles(self):
-        error = sd.ReferenceNotRunnableError("RowExists", "abc")
+        error = sd.TaskNotRunnableError("RowExists", "abc")
         again = pickle.loads(pickle.dumps(error))
         assert (again.task_class, again.task_id) == ("RowExists", "abc")
         assert str(again) == str(error)

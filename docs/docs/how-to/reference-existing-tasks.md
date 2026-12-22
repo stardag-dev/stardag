@@ -25,10 +25,12 @@ the workflow from registering a task to pinning and testing it — see
       `TrainedModel.from_store(...)` loads a reviewed copy kept in the
       repository, eagerly, with no registry. A reference is the handle for
       ad hoc work against the current environment.
-    - **When the class is gone, or Stardag never built the asset**, `ref`
-      cannot help: it rebuilds the real task. Implement a
+    - **When the class is gone**, `ref` cannot help: it rebuilds the real
+      task. Implement a
       [completed task reference](#when-the-class-is-gone-completed-task-references)
       instead, which needs only the task id and a way to check the output.
+      If there never was a Stardag task, use an
+      [external task](#when-there-never-was-a-stardag-task-external-tasks).
 
 ## The problem: constants that re-key
 
@@ -303,18 +305,17 @@ body and an error with a different one.
 
 `MyTask.ref(...)` rebuilds the real task from its stored body, so it needs
 the class that produced it, importable and still able to validate that
-body. Two cases have no such class:
+body. When **the producing class is gone**, or was changed incompatibly
+(deleted, renamed, or its fields moved on), but its outputs are still there
+and downstream work should keep building on them under the same ids,
+subclass `sd.CompletedTaskReferenceABC` instead. A reference names a task
+that was built, here or elsewhere, by its id, and says how to check, and
+optionally load, its output — nothing else.
 
-- **The producing class is gone**, or was changed incompatibly: it was
-  deleted, renamed, or its fields moved on, but its outputs are still there
-  and downstream work should keep building on them under the same ids.
-- **The asset was not built by Stardag**: a table loaded by another
-  system, files delivered by a vendor. There is no class, and there may be
-  no registered task at all.
-
-For both, subclass `sd.CompletedTaskReferenceABC`. A reference names a
-completed task by its id and says how to check, and optionally load, its
-output — nothing else:
+If there never was a Stardag task (a table another system loads, files a
+vendor delivers), there is no id to keep: use an
+[external task](#when-there-never-was-a-stardag-task-external-tasks)
+instead.
 
 - **Same downstream ids.** Its id _is_ `task_id`, and in a parent's hash it
   contributes `{"id": task_id}`, exactly what the real task contributes. A
@@ -324,7 +325,7 @@ output — nothing else:
 - **Never run.** It has no upstreams. Every build checks its `complete()`
   before registering or running anything, and refuses to start if any
   reference is not complete (`sd.ReferenceIncompleteError`, naming each
-  one). Calling `run()` raises `sd.ReferenceNotRunnableError`. Given as a
+  one). Calling `run()` raises `sd.TaskNotRunnableError`. Given as a
   build's root, it is only checked: a build of nothing but complete
   references has nothing to do.
 - **Loadable by choice.** Also subclass `sd.LoadableTask[T]` and implement
@@ -336,8 +337,6 @@ output — nothing else:
   it and a downstream `run()` can call `load()` there.
 
 Implement `complete()` (or `complete_aio()`; the other delegates to it).
-
-### The producing class is gone
 
 Point the reference at the output the old task wrote, and give it the id
 the old task had (the registry UI or `stardag tasks list` shows it):
@@ -388,42 +387,21 @@ sd.build(report)
 assert report.load() == 2032
 ```
 
-### An asset Stardag did not build
+### One task, several constructions
 
-The id is whatever you choose to name the asset by: a fixed UUID in code
-is enough. The registry has no task under it the first time, and records
-one when a build with the reference registers.
+A reference and the real task with the same id are two claims about the
+same output, and so are two references to one id. A build plans one
+construction per task id:
 
-```python
-from uuid import UUID
-
-import stardag as sd
-
-PRICES = {"2026-12-01": 101.5}  # stands in for a table another system loads
-
-
-class PriceRow(sd.CompletedTaskReferenceABC, sd.LoadableTask[float]):
-    day: str
-
-    def complete(self) -> bool:
-        return self.day in PRICES
-
-    def load(self) -> float:
-        return PRICES[self.day]
-
-
-price = PriceRow(
-    task_id=UUID("2b0e6a8e-3f0c-4f7e-9a59-0d7c1b6f4c11"),
-    day="2026-12-01",
-    description="Closing price, loaded by the pricing pipeline",
-)
-assert price.complete() and price.load() == 101.5
-```
-
-A different `day` is a different asset, so give it a different id: a
-reference's fields do not change its id, so two references with one
-`task_id` name one completion. A build plans one of them (and, if the real
-task with that id is in the same build, plans the real task instead).
+- **Discovered together** (the static walk at build start), the real task
+  is planned over a reference, and between two references the one with
+  the lowest instance hash. Only the planned one's `complete()` is checked.
+  Two references to one id that disagree on `complete()` are a mistake in
+  the code that built them, and nothing detects it.
+- **Once planned, it stays.** A construction yielded later, by a dynamic
+  `requires()`, never replaces the planned one, whatever its kind, and is
+  not an error. When the two differ in kind (a reference and the real
+  task), the build logs a warning once, naming both classes and the id.
 
 ### In the registry
 
@@ -433,16 +411,17 @@ a reference, under its own class. It is never scheduled.
 Whether its own `complete()` counts as the task's completion depends on
 who registered the task:
 
-- **No real task class has registered it** (an asset Stardag did not
-  build, or a task whose class is gone and was never registered): the
+- **No real task class has registered it in this registry** (the task was
+  built elsewhere, or registered nowhere before its class was removed): the
   reference's check completes it.
 - **A real task class registered it**, and the registry does not hold it
   completed: the reference does not override the registry. The build fails
   right after registration, before any work, with
   `sd.ReferenceBlockedError` naming the reference. Build the referenced
   task, or pass `allow_reference_completion=True` (to `sd.build`, the
-  sequential builds, `sd.register` or `build_trigger`) to accept the
-  reference's own check for this build.
+  sequential builds, `sd.register`, the Prefect builds or `build_trigger`)
+  to accept the reference's own check for this build. A re-triggered build
+  keeps the value it was created with; passing a different one is refused.
 
 If the referenced task is invalidated after the build started, the
 reference is reported as blocked, not run, and a reactive build that can
@@ -452,12 +431,73 @@ with no conflict.
 
 `sd.register` refuses a reference among the tasks it is given: it returns
 one handle per given task, and a reference, never registered as a root, has
-none. Register the tasks that depend on it.
+none. Register the tasks that depend on it. A `TaskRef` (`MyTask.ref(...)`)
+pinned to a reference's instance is refused at hydration: a `TaskRef` names
+the real class.
 
 Registering a build that holds a reference needs a registry that supports
 them. An older one refuses it, and the build fails with
 `sd.ReferencesUnsupportedError`; upgrade the registry. Builds without
 references are unaffected.
+
+## When there never was a Stardag task: external tasks
+
+An asset another system produces — a table loaded elsewhere, files a vendor
+delivers — was never a Stardag task, so it has no task id to keep. Make it
+an ordinary task whose parameters identify the asset, by subclassing
+`sd.CompletedExternalTaskABC`:
+
+- **Its parameters are its identity.** A full URI, a table name, a
+  partition: its id comes from them like any task's, so the same asset is
+  the same task and a different asset a different one. It registers like
+  any task.
+- **Never run.** It has no upstreams, and `run()` raises
+  `sd.TaskNotRunnableError`.
+- **Checked, or the build fails.** Implement `_complete()` (or
+  `_complete_aio()`) to say whether the asset exists. `complete()` is final:
+  it returns `True`, or raises `sd.ExternalTaskIncompleteError` naming the
+  class and id. A build checks completeness when it discovers the task, so
+  a missing asset fails the build there, before anything that depends on it
+  runs.
+- **Loadable by choice**, as for references: also subclass
+  `sd.LoadableTask[T]` and implement `load()`.
+
+```python fixture:default_in_memory_fs_target
+import stardag as sd
+
+PRICES = {"2026-12-01": 101.5}  # stands in for a table another system loads
+
+
+class ClosingPrice(sd.CompletedExternalTaskABC, sd.LoadableTask[float]):
+    day: str
+
+    def _complete(self) -> bool:
+        return self.day in PRICES
+
+    def load(self) -> float:
+        return PRICES[self.day]
+
+
+class Doubled(sd.Task[float]):
+    price: sd.TaskLoads[float]
+
+    def requires(self):
+        return self.price
+
+    def run(self):
+        self._save(2 * self.price.load())
+
+
+assert ClosingPrice(day="2026-12-01").id != ClosingPrice(day="2026-12-02").id
+task = Doubled(price=ClosingPrice(day="2026-12-01"))
+sd.build(task)
+assert task.load() == 203.0
+
+try:
+    sd.build(Doubled(price=ClosingPrice(day="2026-12-02")))
+except sd.ExternalTaskIncompleteError as e:
+    print(e)  # ClosingPrice <id> is an external task and its asset does not exist ...
+```
 
 ## Migrating from `AliasTask`
 

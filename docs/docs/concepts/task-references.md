@@ -17,10 +17,14 @@ detailed reference.
       the current environment: use the registry, with
       [`TrainedModel.ref(...)`](../how-to/reference-existing-tasks.md) or
       `TrainedModel.from_registry(...)`. No store is needed.
-    - **The class is gone, or Stardag did not build the asset**: implement
-      a [completed task reference](../how-to/reference-existing-tasks.md#when-the-class-is-gone-completed-task-references)
+    - **The class is gone**: implement a
+      [completed task reference](../how-to/reference-existing-tasks.md#when-the-class-is-gone-completed-task-references)
       (`sd.CompletedTaskReferenceABC`), which depends on the output by task
       id with unchanged downstream ids, without the producing class.
+    - **There never was a Stardag task** (an asset another system
+      produces): make it an
+      [external task](../how-to/reference-existing-tasks.md#when-there-never-was-a-stardag-task-external-tasks)
+      (`sd.CompletedExternalTaskABC`), identified by its parameters.
     - **Register key instances in the production environment** (or
       whichever environment matters), so they stay searchable there with
       tags and descriptions. The registry is the record of what ran; the

@@ -26,6 +26,7 @@ Core components:
 - :class:`LoadableTask` - Abstract base for tasks with ``load() -> T``
 - :class:`TargetTask` - Base class for tasks with typed target outputs
 - :class:`CompletedTaskReferenceABC` - Depend on an already built task by its id
+- :class:`CompletedExternalTaskABC` - Depend on an asset Stardag never builds
 - :class:`Depends` - Dependency injection type annotation
 - :func:`build` - Execute task and its dependencies
 - :func:`register` - Register tasks without running them, printing a handle
@@ -46,6 +47,7 @@ from stardag._core.base_task import (
     flatten_task_struct,
     namespace,
 )
+from stardag._core.completed_external import CompletedExternalTaskABC
 from stardag._core.completed_reference import CompletedTaskReferenceABC
 from stardag._core.decorator import Depends, task
 from stardag._core.hashable_set import HashableSet, HashSafeSetSerializer
@@ -88,11 +90,12 @@ from stardag.exceptions import (
     AuthenticationError,
     AuthorizationError,
     ExecutionCancelled,
+    ExternalTaskIncompleteError,
     InstanceConflictError,
     PlanOnlyUnsupportedError,
     ReferenceBlockedError,
     ReferenceIncompleteError,
-    ReferenceNotRunnableError,
+    TaskNotRunnableError,
     ReferencesUnsupportedError,
     StardagError,
     ResumableInterruption,
@@ -131,6 +134,7 @@ __all__ = [
     "build_sequential",
     "build_sequential_aio",
     "cancellation_requested",
+    "CompletedExternalTaskABC",
     "CompletedTaskReferenceABC",
     "config_provider",
     "Depends",
@@ -155,7 +159,8 @@ __all__ = [
     "PlanOnlyUnsupportedError",
     "ReferenceBlockedError",
     "ReferenceIncompleteError",
-    "ReferenceNotRunnableError",
+    "TaskNotRunnableError",
+    "ExternalTaskIncompleteError",
     "ReferencesUnsupportedError",
     "InstanceConflictError",
     "UnstableSerializationError",

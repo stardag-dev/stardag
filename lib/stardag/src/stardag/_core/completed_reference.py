@@ -1,7 +1,8 @@
 """Completed task references: depend on a task that is already built, by id.
 
-A :class:`CompletedTaskReferenceABC` names a completed task (or an asset
-Stardag did not build) by its task id, and stands in for it in a DAG:
+A :class:`CompletedTaskReferenceABC` names a task that was built (here or
+elsewhere) by its task id, and stands in for it in a DAG when the class that
+produced it is gone or no longer validates its stored body:
 
 - Its task id *is* the referenced id, and its hash-mode dump is
   ``{"id": task_id}`` — exactly what the real task contributes to a
@@ -10,7 +11,7 @@ Stardag did not build) by its task id, and stands in for it in a DAG:
 - It is never run. It has no upstreams, a build checks its ``complete()``
   before registering or running anything, and an incomplete reference fails
   the build up front (:class:`~stardag.exceptions.ReferenceIncompleteError`).
-  ``run()`` raises :class:`~stardag.exceptions.ReferenceNotRunnableError`.
+  ``run()`` raises :class:`~stardag.exceptions.TaskNotRunnableError`.
 - It is an ordinary, importable task class: its instance body is its own
   fields plus its class, so a worker rehydrates it like any task (a
   downstream ``run()`` can call ``ref.load()`` there). The registry records
@@ -19,6 +20,10 @@ Stardag did not build) by its task id, and stands in for it in a DAG:
 Unlike :class:`~stardag.TaskRef` (``MyTask.ref(...)``), it does not need the
 class that produced the task: it is resolved to nothing, and the
 implementation says how to check and (optionally) load the output.
+
+For an asset that never was a Stardag task, use
+:class:`~stardag.CompletedExternalTaskABC`: it has no task id to keep, and
+its parameters identify it.
 """
 
 from __future__ import annotations
@@ -34,7 +39,7 @@ from typing_extensions import final
 
 from stardag._core.base_task import BaseTask
 from stardag.base_model import StardagField
-from stardag.exceptions import ReferenceNotRunnableError
+from stardag.exceptions import TaskNotRunnableError
 
 
 def _has_custom_complete(task: "CompletedTaskReferenceABC") -> bool:
@@ -99,9 +104,10 @@ class CompletedTaskReferenceABC(BaseTask, abc.ABC):
     start if a reference is not complete
     (:class:`~stardag.exceptions.ReferenceIncompleteError`).
 
-    Use it when the class that produced a task is gone or changed
-    incompatibly (``MyTask.ref(...)`` needs the class), or for an asset that
-    Stardag did not build at all. Registering a build that holds a reference
+    Use it for a task that was built, here or elsewhere, when the class that
+    produced it is gone or no longer validates its stored body
+    (``MyTask.ref(...)`` needs the class). For an asset that never was a
+    Stardag task, use :class:`~stardag.CompletedExternalTaskABC`. Registering a build that holds a reference
     needs a registry that supports them; an older one is refused with
     :class:`~stardag.exceptions.ReferencesUnsupportedError`.
 
@@ -110,20 +116,24 @@ class CompletedTaskReferenceABC(BaseTask, abc.ABC):
     ```python
     import stardag as sd
 
-    ROWS = {"users/42": {"name": "Ada"}}  # stands in for a database table
+    # Where the removed task's outputs live, by URI (stands in for storage).
+    OUTPUTS = {"s3://bucket/scores/2025.json": [3, 7]}
 
-    class RowExists(sd.CompletedTaskReferenceABC, sd.LoadableTask[dict]):
-        key: str
+    class OldScores(sd.CompletedTaskReferenceABC, sd.LoadableTask[list]):
+        uri: str
 
         def complete(self) -> bool:
-            return self.key in ROWS
+            return self.uri in OUTPUTS
 
-        def load(self) -> dict:
-            return ROWS[self.key]
+        def load(self) -> list:
+            return OUTPUTS[self.uri]
 
-    ref = RowExists(task_id="6f1c2c62-1f5c-5a0e-9b8e-3a4f0e1d2c3b", key="users/42")
+    ref = OldScores(
+        task_id="6f1c2c62-1f5c-5a0e-9b8e-3a4f0e1d2c3b",
+        uri="s3://bucket/scores/2025.json",
+    )
     assert ref.id == ref.task_id
-    assert ref.complete() and ref.load() == {"name": "Ada"}
+    assert ref.complete() and ref.load() == [3, 7]
     ```
     """
 
@@ -157,10 +167,10 @@ class CompletedTaskReferenceABC(BaseTask, abc.ABC):
         return None
 
     def run(self) -> NoReturn:
-        raise ReferenceNotRunnableError(type(self).__name__, str(self.task_id))
+        raise TaskNotRunnableError(type(self).__name__, str(self.task_id))
 
     async def run_aio(self) -> NoReturn:
-        raise ReferenceNotRunnableError(type(self).__name__, str(self.task_id))
+        raise TaskNotRunnableError(type(self).__name__, str(self.task_id))
 
     def complete(self) -> bool:
         """Whether the referenced output exists.
