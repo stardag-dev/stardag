@@ -31,9 +31,12 @@ from stardag.utils.resource_provider import _ResourceUnset
 _LIVE_TIER_REQUIRED = ("1", "true", "require")
 
 
-def _live_modal_tier_requested() -> bool:
-    """Whether this run asks for the live Modal tier (read before the
-    ``STARDAG_*`` variables are cleared)."""
+def live_modal_tier_requested() -> bool:
+    """Whether the current environment asks for the live Modal tier.
+
+    Read it before anything clears ``STARDAG_*`` -- e.g. at conftest import --
+    and pass it to :func:`hermetic_stardag_config`.
+    """
     mode = os.environ.get("STARDAG_MODAL_LIVE_TESTS", "").strip().lower()
     return mode in _LIVE_TIER_REQUIRED or bool(
         os.environ.get("STARDAG_MODAL_TEST_PROFILE")
@@ -85,7 +88,9 @@ def no_http_requests() -> typing.Generator[None, None, None]:
 
 
 @contextmanager
-def hermetic_stardag_config(root: Path) -> typing.Generator[StardagConfig, None, None]:
+def hermetic_stardag_config(
+    root: Path, *, live_modal_tier: bool | None = None
+) -> typing.Generator[StardagConfig, None, None]:
     """Run the enclosed code offline, isolated from ambient stardag config.
 
     Within the context, in this process:
@@ -132,6 +137,10 @@ def hermetic_stardag_config(root: Path) -> typing.Generator[StardagConfig, None,
     Args:
         root: An empty, writable directory owned by the caller (e.g. a pytest
             ``tmp_path``) to hold the isolated home and target root.
+        live_modal_tier: Whether the run asks for the live Modal tier. By
+            default it is read from the environment on entry, which is too
+            late if something has already cleared ``STARDAG_*``: capture it
+            with :func:`live_modal_tier_requested` first in that case.
 
     Yields:
         The hermetic config in effect.
@@ -147,7 +156,9 @@ def hermetic_stardag_config(root: Path) -> typing.Generator[StardagConfig, None,
     )
     stardag_env_vars = [var for var in os.environ if var.startswith("STARDAG_")]
     env_overrides: dict[str, str | None] = {var: None for var in stardag_env_vars}
-    if _live_modal_tier_requested():
+    if live_modal_tier is None:
+        live_modal_tier = live_modal_tier_requested()
+    if live_modal_tier:
         real_modal_config = Path("~/.modal.toml").expanduser()
         if "MODAL_CONFIG_PATH" not in os.environ and real_modal_config.exists():
             env_overrides["MODAL_CONFIG_PATH"] = str(real_modal_config)

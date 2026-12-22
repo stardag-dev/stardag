@@ -310,3 +310,61 @@ def test_no_http_requests_trips_on_httpx_and_aiohttp():
 
         with pytest.raises(AssertionError, match="unexpected HTTP request"):
             asyncio.run(_get())
+
+
+def test_modal_config_follows_the_session_live_tier_request():
+    """Run by the test below in a subprocess; a no-op in a normal run."""
+    expected = os.environ.get("_HERMETIC_TEST_EXPECT_MODAL_CONFIG")
+    if expected is None:
+        pytest.skip("only meaningful when launched by the test below")
+    assert os.environ.get("MODAL_CONFIG_PATH") == expected
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_fixture_chain_honours_a_live_tier_request(tmp_path: Path, live: bool):
+    """The autouse fixtures clear ``STARDAG_*`` before the hermetic config is
+    built, so the live-tier request must be captured earlier, at conftest
+    import. Checked end to end, in a fresh pytest process started with (or
+    without) ``STARDAG_MODAL_LIVE_TESTS=1``."""
+    import subprocess
+    import sys
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    modal_config = fake_home / ".modal.toml"
+    modal_config.write_text("")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("STARDAG_") and k != "MODAL_CONFIG_PATH"
+    }
+    env.update(HOME=str(fake_home), STARDAG_NO_REGISTRY="1")
+    if live:
+        env.update(
+            STARDAG_MODAL_LIVE_TESTS="1",
+            _HERMETIC_TEST_EXPECT_MODAL_CONFIG=str(modal_config),
+        )
+    else:
+        env.update(STARDAG_MODAL_LIVE_TESTS="0", _HERMETIC_TEST_EXPECT_HIDDEN="1")
+    node = f"{__file__}::test_modal_config_follows_the_session_live_tier_request"
+    if not live:
+        # Hidden: a nonexistent path under the hermetic root, so only assert
+        # it is not the real one.
+        node = f"{__file__}::test_modal_config_is_hidden_without_a_live_tier"
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", node],
+        cwd=Path(__file__).parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout, result.stdout
+
+
+def test_modal_config_is_hidden_without_a_live_tier():
+    """Run by the test above in a subprocess; a no-op in a normal run."""
+    if not os.environ.get("_HERMETIC_TEST_EXPECT_HIDDEN"):
+        pytest.skip("only meaningful when launched by the test above")
+    assert not Path(os.environ["MODAL_CONFIG_PATH"]).exists()

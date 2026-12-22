@@ -12,6 +12,7 @@ from stardag.target import (
 from stardag.target._factory import TargetFactory
 from stardag.testing import (
     hermetic_stardag_config,
+    live_modal_tier_requested,
     target_roots_override,
     temp_env_vars,
 )
@@ -19,6 +20,12 @@ from stardag.utils.testing.simple_dag import (
     get_simple_dag,
     get_simple_dag_expected_root_output,
 )
+
+
+# Captured at import, before the autouse fixtures clear STARDAG_*: whether
+# this run asks for the live Modal tier decides if the hermetic config leaves
+# ~/.modal.toml reachable (live tests start subprocesses that need it).
+LIVE_MODAL_TIER_REQUESTED = live_modal_tier_requested()
 
 
 # Register custom markers
@@ -112,7 +119,10 @@ def hermetic_config(
     monkeypatched sources are unaffected (the clear drops this override, and it
     is re-established for the next test).
     """
-    with hermetic_stardag_config(tmp_path_factory.mktemp("hermetic-config")) as config:
+    with hermetic_stardag_config(
+        tmp_path_factory.mktemp("hermetic-config"),
+        live_modal_tier=LIVE_MODAL_TIER_REQUESTED,
+    ) as config:
         yield config
 
 

@@ -7,12 +7,17 @@ from pathlib import Path
 from stardag.registry import NoOpRegistry, RegistryABC, registry_provider
 from stardag.target._factory import _target_roots_override
 from stardag.testing._env import temp_env_vars
-from stardag.testing._hermetic import hermetic_stardag_config, no_http_requests
+from stardag.testing._hermetic import (
+    hermetic_stardag_config,
+    live_modal_tier_requested,
+    no_http_requests,
+)
 from stardag.testing._registry import InMemoryRegistry
 
 __all__ = [
     "InMemoryRegistry",
     "hermetic_stardag_config",
+    "live_modal_tier_requested",
     "no_http_requests",
     "target_roots_override",
     "temp_env_vars",
