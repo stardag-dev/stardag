@@ -198,3 +198,43 @@ async def test_refs_from_requires_and_yields_use_the_builds_registry(
     await build_it()
     assert root.complete()
     clear_hydration_memo()
+
+
+@pytest.mark.skipif(not prefect_available, reason="Prefect is not installed")
+@pytest.mark.parametrize("real_first", [True, False])
+async def test_a_reference_and_the_real_task_are_one_prefect_node(
+    real_first, default_in_memory_fs_target
+):
+    """The Prefect graph follows the walk's one construction per task id:
+    the real task over a completed task reference, run exactly once, never
+    the reference, whichever Prefect reaches first."""
+    from stardag.testing import InMemoryRegistry
+
+    from tests.test_build.test_completed_references import (
+        RAN,
+        AddOne,
+        Produced,
+        ProducedReference,
+        Sum,
+    )
+
+    assert build_aio is not None
+    RAN.clear()
+    real = Produced(value=6)
+    # An incomplete reference (nothing at its URI): reached first, it must
+    # not be scheduled, run or checked in the real task's place.
+    ref = ProducedReference(task_id=real.id, uri=real.target().uri)
+    via_ref, via_real = AddOne(upstream=ref), Sum(parts=[real])
+    roots = [via_real, via_ref] if real_first else [via_ref, via_real]
+    registry = InMemoryRegistry()
+
+    @flow  # type: ignore
+    async def build_it():
+        futures = await build_aio(roots, registry=registry)  # type: ignore
+        for future in futures.values():
+            future.wait()
+
+    await build_it()
+    assert via_ref.load() == 7 and via_real.load() == 6
+    assert RAN.count("Produced(6)") == 1
+    RAN.clear()

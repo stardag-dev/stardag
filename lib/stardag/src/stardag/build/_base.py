@@ -27,6 +27,7 @@ from typing import (
     Generator,
     Generic,
     Literal,
+    Sequence,
     TypeVar,
 )
 from uuid import UUID
@@ -681,12 +682,14 @@ def is_refusal(error: BaseException) -> bool:
     )
 
 
-def references_only_summary(references: int) -> "BuildSummary":
+def references_only_summary(references: "Sequence[BaseTask]") -> "BuildSummary":
     """The summary of a build whose every root was a completed task
-    reference, checked complete: nothing to register or run."""
+    reference, checked complete: nothing to register or run. Counted once
+    per task id."""
+    count = len({task.id for task in references})
     return BuildSummary(
         status=BuildExitStatus.SUCCESS,
-        task_count=TaskCount(discovered=references, previously_completed=references),
+        task_count=TaskCount(discovered=count, previously_completed=count),
     )
 
 

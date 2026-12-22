@@ -40,13 +40,20 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   fails right after registration, before any work, with
   `sd.ReferenceBlockedError`. `allow_reference_completion=True` (on
   `sd.build` / `build_aio`, the sequential builds, `sd.register`, the
-  Prefect build and `StardagApp.build_trigger`) accepts the reference's
-  check for that build; it is sent on build creation only when true.
+  Prefect builds and `StardagApp.build_trigger`) accepts the reference's
+  check for that build; it is sent on build creation only when true. A
+  resume keeps the build's own value; passing true for a build created
+  without it raises `ValueError`.
 - `sd.register` refuses a completed task reference among its tasks, so its
   result stays one handle per given task.
 - A build plans one construction per task id: a reference and the real task
-  it names (or two references to one id) no longer conflict. The real task
-  is planned when present, else one reference, chosen by instance hash.
+  it names (or two references to one id) no longer conflict. Discovered
+  together, the real task is planned when present, else one reference,
+  chosen by instance hash. Once planned, a construction yielded later never
+  replaces it, whatever its kind; a warning names both when they differ in
+  kind. The Prefect build follows the same choice.
+- A `TaskRef` pinned to a completed task reference's instance is refused at
+  hydration: a `TaskRef` names the real class.
 - The reactive tick reads the frontier's new `blocked` list (empty from an
   older registry): a reference whose task was invalidated after it
   registered is logged, and named in the reason of a build that stalls on

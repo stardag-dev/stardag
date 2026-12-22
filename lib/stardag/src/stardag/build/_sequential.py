@@ -501,11 +501,6 @@ def build_sequential(
     roots = _roots(tasks)
     registry = registry if registry is not None else registry_provider.get()
     roots = resolve_refs(roots, registry)
-    # A completed task reference is checked, never sent as a root.
-    given = len(roots)
-    roots = drop_reference_roots(roots)
-    if given and not roots:
-        return references_only_summary(given)
     try:
         checked = resolve_settings(registry, resume_build_id, settings)
     except SettingsError:
@@ -515,6 +510,13 @@ def build_sequential(
             e, "Could not read the resumed build's settings", on_registry_failure
         )
         checked = {}
+    # A completed task reference is checked, never sent as a root; under the
+    # build's settings, as every other completion check.
+    given = roots
+    with resident_settings(checked):
+        roots = drop_reference_roots(roots)
+    if given and not roots:
+        return references_only_summary(given)
     caller = _CallerThread()
     engine = _SequentialEngine(
         roots,
@@ -648,12 +650,6 @@ async def build_sequential_aio(
     roots = _roots(tasks)
     registry = registry if registry is not None else registry_provider.get()
     roots = await resolve_refs_aio(roots, registry)
-    given = len(roots)
-    roots = await drop_reference_roots_aio(
-        roots, max_concurrent=max_concurrent_discover
-    )
-    if given and not roots:
-        return references_only_summary(given)
     try:
         checked = await resolve_settings_aio(registry, resume_build_id, settings)
     except SettingsError:
@@ -663,6 +659,15 @@ async def build_sequential_aio(
             e, "Could not read the resumed build's settings", on_registry_failure
         )
         checked = {}
+    # A completed task reference is checked, never sent as a root; under the
+    # build's settings, as every other completion check.
+    given = roots
+    with resident_settings(checked):
+        roots = await drop_reference_roots_aio(
+            roots, max_concurrent=max_concurrent_discover
+        )
+    if given and not roots:
+        return references_only_summary(given)
     engine = _SequentialEngine(
         roots,
         session=_session(

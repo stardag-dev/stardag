@@ -61,8 +61,7 @@ async def handle_terminal(
             return None
         return "completed"
     blocked = describe_blocked(frontier)
-    if blocked:
-        logger.warning(f"Build {build_id}: {blocked}")
+    _warn_blocked_once(build_id, frontier)
     if pass_result.acted or pass_result.limit_denied or pass_result.claim_denied:
         return None
     if frontier.discovery_jobs or frontier.runnable or frontier.running:
@@ -97,6 +96,25 @@ async def handle_terminal(
         # loudly rather than failing the tick.
         logger.error(f"Failed to skip blocked members of build {build_id}: {e}")
     return "failed"
+
+
+#: ``(build id, task id)`` of every blocked member already warned about in
+#: this process: a tick passes many times over one frontier, and a lingering
+#: tick serves several builds.
+_warned_blocked: set[tuple[str, str]] = set()
+
+
+def _warn_blocked_once(build_id: object, frontier: BuildFrontier) -> None:
+    """Log the frontier's blocked members, each once per build (per
+    process); the stall reason still names them all."""
+    new = [
+        m for m in frontier.blocked if (str(build_id), m.task_id) not in _warned_blocked
+    ]
+    if not new:
+        return
+    _warned_blocked.update((str(build_id), m.task_id) for m in new)
+    described = describe_blocked(frontier.model_copy(update={"blocked": new}))
+    logger.warning(f"Build {build_id}: {described}")
 
 
 def describe_blocked(frontier: BuildFrontier) -> str | None:

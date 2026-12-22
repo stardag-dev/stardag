@@ -106,6 +106,11 @@ class TransitionsMixin(RegistryState):
                     if value is not None:
                         setattr(execution, name, value)
                 return _outcome(task)
+            if self.instances[member.instance_id].is_reference:
+                # A reference states a completion and never produces one:
+                # nothing claims it, whatever the task's status, decided
+                # first (the server's order).
+                raise refuse("reference_not_runnable", task_id=task_id)
             if task.execution_id == execution_id and self.live(task):
                 return _outcome(task, applied=False)
             if task.status == "completed":

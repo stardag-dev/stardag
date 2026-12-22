@@ -47,7 +47,9 @@ from stardag.build._base import (
     ExecutorDetails,
     in_process_executor_details,
 )
+from stardag._core.instance import SeenInstances
 from stardag.build._registration import (
+    DEFAULT_MAX_CONCURRENT_DISCOVER,
     drop_reference_roots_aio,
     walk_aio,
     yield_batches,
@@ -114,6 +116,16 @@ class _PrefectTaskRunWrapper:
         self.before_run_callback = before_run_callback
         self.on_complete_callback = on_complete_callback
         self.fail_mode = fail_mode
+        # The build's one construction per task id (set from the static
+        # walk): the Prefect graph and every yield walk use it, so a
+        # reference and the real task with its id are one node.
+        self.seen = SeenInstances()
+
+    def chosen(self, task: BaseTask) -> BaseTask:
+        """The construction ``task``'s id is planned with: the first settled
+        one (see :class:`~stardag._core.instance.SeenInstances`)."""
+        self.seen.observe(task)
+        return self.seen.chosen(task.id)
 
     async def _execute_locally(
         self, task: BaseTask
@@ -236,8 +248,14 @@ class _PrefectTaskRunWrapper:
         built)."""
         execution_id = self.execution_ids.pop(task.id, None)
         await self._stop_renewal(task)
-        walk = await walk_aio(deps, registry=self.session.registry)
-        # ``walk.roots``: the yielded tasks with any reference hydrated.
+        walk = await walk_aio(
+            deps,
+            registry=self.session.registry,
+            seen=self.seen,
+            max_concurrent_discover=DEFAULT_MAX_CONCURRENT_DISCOVER,
+        )
+        # ``walk.roots``: the yielded tasks with any reference hydrated, as
+        # the constructions the build planned.
         await self.session.send_yield(
             task, execution_id, yield_batches(walk, walk.roots, suspend=True)
         )
@@ -314,10 +332,16 @@ async def build_aio(
     task_list = await resolve_refs_aio(task_list, session.registry)
     # A completed task reference is checked, never sent as a root.
     given = len(task_list)
-    task_list = await drop_reference_roots_aio(task_list)
+    task_list = await drop_reference_roots_aio(
+        task_list, max_concurrent=DEFAULT_MAX_CONCURRENT_DISCOVER
+    )
     if given and not task_list:
         return {}
-    walk = await walk_aio(task_list, registry=session.registry)
+    walk = await walk_aio(
+        task_list,
+        registry=session.registry,
+        max_concurrent_discover=DEFAULT_MAX_CONCURRENT_DISCOVER,
+    )
     await session.open(
         task_list,
         app_name=task_executor.deployment_app_name() if task_executor else None,
@@ -332,6 +356,8 @@ async def build_aio(
         on_complete_callback=on_complete_callback,
         fail_mode=fail_mode,
     )
+    run_wrapper.seen = walk.seen
+    task_list = walk.roots
 
     task_id_to_future: dict[UUID, PrefectConcurrentFuture | None] = {}
     task_id_to_dynamic_future: dict[UUID, PrefectConcurrentFuture] = {}
@@ -407,6 +433,7 @@ def build(
     wait_for_completion: bool = True,
     registry: RegistryABC | None = None,
     resume_build_id: UUID | None = None,
+    allow_reference_completion: bool = False,
 ) -> dict[str, PrefectConcurrentFuture]:
     """Build stardag task DAG(s) using Prefect (sync wrapper for build_aio).
 
@@ -427,6 +454,9 @@ def build(
         wait_for_completion: Whether to wait for all tasks to complete
         registry: Registry for tracking task execution
         resume_build_id: Optional build ID to resume.
+        allow_reference_completion: Accept a completed task reference's own
+            check as its task's completion, also for a task a real class
+            registered (see :func:`stardag.build`).
 
     Returns:
         Dict mapping task IDs to Prefect futures
@@ -442,6 +472,7 @@ def build(
                 wait_for_completion=wait_for_completion,
                 registry=registry,
                 resume_build_id=resume_build_id,
+                allow_reference_completion=allow_reference_completion,
             )
         )
     except RuntimeError as e:
@@ -470,6 +501,9 @@ async def _build_dag_recursive(
     # its hydrated task, read from the build's registry.
     registry = run_wrapper.session.registry
     task = await resolve_refs_aio(task, registry)
+    # One node per task id: the construction the build planned (the real
+    # task over a completed task reference).
+    task = run_wrapper.chosen(task)
 
     # Cycle detection
     if task.id in visited:

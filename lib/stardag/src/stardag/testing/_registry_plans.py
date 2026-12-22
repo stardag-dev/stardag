@@ -237,6 +237,11 @@ class PlansMixin(TransitionsMixin):
             return True
         if member.instance_id != instance.id:
             other = self.instances[member.instance_id]
+            if other.is_reference or instance.is_reference:
+                # A reference and the real task (or two references) are two
+                # claims about one output: the member the plan holds stands,
+                # and an edge to the other instance gates on the task.
+                return False
             fields = sorted(
                 k
                 for k in other.body.keys() | instance.body.keys()
@@ -548,8 +553,11 @@ class PlansMixin(TransitionsMixin):
             instance = self.instances[member.instance_id]
             if task.status != "completed":
                 complete = False
-            if instance.is_reference and task.status != "completed":
-                # Never scheduled: reported, not handed out.
+            live = self.live(task)
+            if instance.is_reference and task.status != "completed" and not live:
+                # Never scheduled: reported, not handed out. A live claim
+                # (another plan's execution of the real task) reads as
+                # running, as on the server.
                 blocked.append(
                     FrontierBlocked(
                         **self._frontier_member(member).model_dump(),
@@ -557,7 +565,6 @@ class PlansMixin(TransitionsMixin):
                     )
                 )
                 continue
-            live = self.live(task)
             actionable = task.status in ACTIONABLE or (
                 task.status == "running" and not live
             )

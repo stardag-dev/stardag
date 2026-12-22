@@ -184,7 +184,9 @@ async def build_aio(
             COMPLETED. By default the registry accepts a reference's check
             only for a task no real class registered, and the build fails
             up front (:class:`~stardag.exceptions.ReferenceBlockedError`).
-            Needs a registry that supports references.
+            Needs a registry that supports references. Stored on a new
+            build; a resume keeps the build's own, and True for a build
+            created without it raises ``ValueError``.
 
     Returns:
         BuildSummary with status, task counts and build id. ``STOPPED``
@@ -216,13 +218,6 @@ async def build_aio(
     # Every reference in the DAG becomes its hydrated task before anything
     # is walked, registered or run.
     roots = await resolve_refs_aio(roots, registry)
-    # A completed task reference is checked, never sent as a root.
-    given = len(roots)
-    roots = await drop_reference_roots_aio(
-        roots, max_concurrent=max_concurrent_discover
-    )
-    if given and not roots:
-        return references_only_summary(given)
     try:
         checked_settings = await resolve_settings_aio(
             registry, resume_build_id, settings
@@ -235,6 +230,14 @@ async def build_aio(
         )
         checked_settings = {}
     with resident_settings(checked_settings):
+        # A completed task reference is checked, never sent as a root;
+        # under the build's settings, as every other completion check.
+        given = roots
+        roots = await drop_reference_roots_aio(
+            roots, max_concurrent=max_concurrent_discover
+        )
+        if given and not roots:
+            return references_only_summary(given)
         engine = _ResidentEngine(
             roots,
             task_executor=task_executor or _default_executor(),

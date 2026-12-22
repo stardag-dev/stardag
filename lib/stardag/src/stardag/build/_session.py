@@ -61,7 +61,7 @@ from stardag.exceptions import (
     PlanOnlyUnsupportedError,
     ReferenceBlockedError,
 )
-from stardag.registry import RegistryABC, is_noop_registry
+from stardag.registry import BuildInfo, RegistryABC, is_noop_registry
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,19 @@ class ClaimOutcome:
     kind: typing.Literal["granted", "completed", "timeout", "build_stopped", "refused"]
     execution_id: UUID | None = None
     message: str | None = None
+
+
+def refuse_reference_completion_change(build: BuildInfo) -> None:
+    """Raise if a resume asks for ``allow_reference_completion=True`` on a
+    build created without it: the flag is the build's own, fixed at
+    creation, and silently dropping the request would decide differently
+    than asked."""
+    if not build.allow_reference_completion:
+        raise ValueError(
+            f"Build {build.id} was created without allow_reference_completion, "
+            "and a resume cannot change it: start a new build with "
+            "allow_reference_completion=True, or resume without it."
+        )
 
 
 class ResidentSession:
@@ -169,6 +182,9 @@ class ResidentSession:
             self.on_registry_failure = "raise"
         if not self.enabled:
             return
+        if resume_build_id is not None and self.allow_reference_completion:
+            build = await self.registry.build_get_aio(resume_build_id)
+            refuse_reference_completion_change(build)
         try:
             self.deployment_id = await resolve_deployment_id_aio(
                 self.registry, app_name=app_name

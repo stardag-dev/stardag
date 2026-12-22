@@ -28,7 +28,12 @@ from stardag._core.task_ref import (
     resolve_refs,
 )
 from stardag.build._registration import drop_reference_roots, new_id
-from stardag.build._settings import resolve_settings, validate_settings
+from stardag.build._session import refuse_reference_completion_change
+from stardag.build._settings import (
+    resident_settings,
+    resolve_settings,
+    validate_settings,
+)
 from stardag.build._task_modules import TaskModulesError
 from stardag.integration.modal._bootstrap import (
     ReactiveDiscovery,
@@ -208,7 +213,9 @@ class _Triggering:
             allow_reference_completion: Accept a completed task reference's
                 own check as its task's completion, also for a task a real
                 class registered (see :func:`stardag.build`). Stored on a
-                new build; a re-trigger (``build_id``) keeps the build's own.
+                new build; a re-trigger (``build_id``) keeps the build's own,
+                and passing True for a build created without it raises
+                ``ValueError``.
 
         Returns:
             BuildTriggerResult with the build id and the spawned call.
@@ -268,15 +275,6 @@ class _Triggering:
         # registry and every process downstream see real tasks only.
         tasks = resolve_refs(tasks, registry)
         task_list = [tasks] if isinstance(tasks, BaseTask) else list(tasks)
-        # A completed task reference is checked here, never sent as a root.
-        without_references = drop_reference_roots(task_list)
-        if not without_references:
-            raise ValueError(
-                "Nothing to build: every root is a completed task reference, "
-                "and each is complete."
-            )
-        if len(without_references) != len(task_list):
-            tasks = task_list = without_references
         # A bare re-trigger runs under the settings its build already has
         # (the active plan's), not under none; ``settings={}`` says "none"
         # explicitly. Without a registry here, the driver resolves it.
@@ -284,6 +282,23 @@ class _Triggering:
         if build_id is not None and settings is None and not is_noop_registry(registry):
             checked_settings = resolve_settings(registry, build_id, None)
             settings_known = True
+        # A completed task reference is checked here, never sent as a root;
+        # under the build's settings, as every other completion check.
+        with resident_settings(checked_settings):
+            without_references = drop_reference_roots(task_list)
+        if not without_references:
+            raise ValueError(
+                "Nothing to build: every root is a completed task reference, "
+                "and each is complete."
+            )
+        if len(without_references) != len(task_list):
+            tasks = task_list = without_references
+        if (
+            build_id is not None
+            and allow_reference_completion
+            and not is_noop_registry(registry)
+        ):
+            refuse_reference_completion_change(registry.build_get(build_id))
         executor_metadata = self._build_executor_metadata(reactive=reactive)
         if build_id is None:
             build_id = registry.build_create(

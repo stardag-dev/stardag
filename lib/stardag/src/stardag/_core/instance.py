@@ -33,6 +33,7 @@ import datetime
 import decimal
 import enum
 import json
+import logging
 import math
 import pathlib
 import types
@@ -47,6 +48,8 @@ from pydantic import BaseModel, ValidationError
 from stardag._core.task_id import canonical_body_json
 from stardag.base_model import _UNSET, CONTEXT_MODE_KEY, StardagField
 from stardag.exceptions import InstanceConflictError, UnstableSerializationError
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from stardag._core.base_task import BaseTask
@@ -612,18 +615,31 @@ class SeenInstances:
     differ between the two bodies and, when given, both construction paths.
 
     A completed task reference (``sd.CompletedTaskReferenceABC``) never
-    conflicts: it stands in for whatever else has its task id. The one
-    construction a task id is planned with, :meth:`chosen`, is the real task
-    when one is seen, else the reference with the lowest instance hash (a
-    choice independent of the order they are reached in). Once
-    :meth:`settle` d (the
-    walk that saw it has ended, and may have been registered), a task id's
-    choice no longer changes.
+    conflicts: a reference and the real task with its id (or two references
+    to one id) are claims about the same output. The one construction a
+    task id is planned with, :meth:`chosen`, is decided by when each is
+    seen:
+
+    - **Within one walk** (before :meth:`settle`): the real task when one is
+      seen, else the reference with the lowest instance hash -- a choice
+      independent of the order concurrent branches are reached in.
+    - **Once settled** (the walk that saw it has ended, and may have been
+      registered): the choice never changes. A later construction, such as
+      one a dynamic ``requires()`` yields, never replaces it, whatever its
+      kind, and is not an error; when it differs in kind (a reference
+      against a real task) a warning naming both classes is logged once
+      per task id. First-settled-wins is the one rule every engine can
+      apply; if the two disagree about the output, the code that built
+      them is wrong.
+
+    Only the chosen construction's completeness is checked: two references
+    to one id that disagree on ``complete()`` go undetected.
     """
 
     def __init__(self) -> None:
         self._chosen: dict[UUID, tuple["BaseTask", str | None]] = {}
         self._settled: set[UUID] = set()
+        self._warned: set[UUID] = set()
 
     def __len__(self) -> int:
         return len(self._chosen)
@@ -645,6 +661,21 @@ class SeenInstances:
     def settle(self) -> None:
         """Fix the choice of every task id observed so far."""
         self._settled.update(self._chosen)
+
+    def _warn_kind_mismatch(self, settled: "BaseTask", later: "BaseTask") -> None:
+        from stardag._core.completed_reference import is_reference
+
+        if is_reference(settled) == is_reference(later) or later.id in self._warned:
+            return
+        self._warned.add(later.id)
+        logger.warning(
+            f"Task {later.id} is already planned as {_class_label(settled)}"
+            f"{' (a completed task reference)' if is_reference(settled) else ''}; "
+            f"a later construction as {_class_label(later)}"
+            f"{' (a completed task reference)' if is_reference(later) else ''} "
+            "does not replace it, and the planned one stands. A reference and "
+            "the real task are two claims about one output."
+        )
 
     def observe(self, task: "BaseTask", path: str | None = None) -> bool:
         """Record ``task``; return True when it becomes the chosen
@@ -671,7 +702,10 @@ class SeenInstances:
         if first is task or first.instance_hash == task.instance_hash:
             return False
         if is_reference(first) or is_reference(task):
-            if not is_reference(first) or task.id in self._settled:
+            if task.id in self._settled:
+                self._warn_kind_mismatch(first, task)
+                return False
+            if not is_reference(first):
                 return False
             # A real task displaces a reference; between two references the
             # choice is by instance hash, so it does not depend on the order
