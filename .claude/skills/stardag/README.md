@@ -44,7 +44,7 @@ Claude Code [automatically discovers skills](https://code.claude.com/docs/en/ski
 
 ## Keeping It Updated
 
-It describes the v2 line (SDK 0.31.0 and `main` after it, registry server 0.10).
+It describes the v2 line (SDK 0.32.0 and `main` after it, registry server 0.11).
 
 **Last synced with `main`: 2026-11-28, at `43cd5894`.** To bring it up to date, start from
 `git log 43cd5894..main` and the CHANGELOG's `[Unreleased]` section, then move this marker.
