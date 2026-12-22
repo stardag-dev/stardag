@@ -68,6 +68,7 @@ async def create_build(body: BuildCreate, db: Db, auth: Auth):
         user_id=auth.user.id if auth.user else None,
         executor_metadata=body.executor_metadata,
         plan_only=body.plan_only,
+        allow_reference_completion=body.allow_reference_completion,
     )
 
 

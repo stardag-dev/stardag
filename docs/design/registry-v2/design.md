@@ -509,7 +509,10 @@ failure). Drops `scope_key`, `build_config`,
 `commit_hash`. The active plan is found through `plan`, not stored twice.
 Adds `plan_only` (STA-150, set at create and never changed): a build that
 registers and runs nothing, created PENDING and ended REGISTERED; see
-"Plan-only builds" below.
+"Plan-only builds" below. Adds `allow_reference_completion` (STA-191, set at
+create and never changed): the build's completed task references may
+complete a task a real class has registered; see "Completed task
+references" below.
 
 The wake-up flags `needs_tick_at` and `tick_requested_at` are on
 **`build_wake`**, one row per build (PK `build_id`, composite FK onto
@@ -612,7 +615,7 @@ and instance hash; it must be `observed_complete: true` with
 `declared_upstreams: []` (400 `reference_item_invalid` otherwise). It
 registers as an **instance of the referenced completion**
 (`task_instance.is_reference`), so a downstream depends on the referenced
-task itself and its id is unchanged. Two rules make that safe:
+task itself and its id is unchanged. These rules make that safe:
 
 - **Identity.** A reference never takes part in the task identity
   comparison, against the recorded row or another item of its chunk; within
@@ -628,6 +631,14 @@ task itself and its id is unchanged. Two rules make that safe:
 - **Reads.** A task's instances list its references after every real
   instance, so a reader taking the newest instance as the task's own gets a
   real body whenever one exists; references stay listed, flagged.
+- **Observation.** A reference's `observed_complete` completes the task
+  only while its identity is provisional (no real class has registered the
+  id); on any other task it is a no-op, decided under the task row lock, so
+  a reference never overrules the task's own class about whether its output
+  exists — a real class's invalidation stands, and a reference re-sent
+  afterwards leaves the member blocked (below). A build created with
+  `allow_reference_completion` opts out: its references' observations apply
+  like any other.
 - **Never scheduled.** The instance lands expanded with no edges, and the
   frontier and the claim never hand it out (see "The runnable rule").
 
@@ -840,7 +851,8 @@ with no upstreams — runnable, and a worker would run the reference. While
 the task is not COMPLETED and not under a live claim, the frontier lists
 the member under `blocked` with `reason: reference_incomplete`, so a build
 waiting on it is explainable; it is unblocked when the task completes
-elsewhere or is observed complete again. A claiming start on such a member
+elsewhere or is observed complete again (by a reference only in a build
+with `allow_reference_completion`, or while the task is provisional). A claiming start on such a member
 is 409 `reference_not_runnable`, whatever the task's status.
 
 A discovery job is executed by the tick (or the resident driver): it

@@ -114,6 +114,7 @@ async def create_build(
     user_id: UUID | None = None,
     executor_metadata: dict[str, Any] | None = None,
     plan_only: bool = False,
+    allow_reference_completion: bool = False,
 ) -> Build:
     """Create a RUNNING build (``BUILD_STARTED``) requesting
     ``root_task_ids``. Idempotent on a client-minted id: a re-delivered
@@ -121,7 +122,12 @@ async def create_build(
 
     A ``plan_only`` build is created PENDING instead, with no
     ``started_at`` (it never starts anything); its ``BUILD_STARTED`` records
-    the creation, with ``{"plan_only": true}`` in its metadata."""
+    the creation, with ``{"plan_only": true}`` in its metadata.
+
+    ``allow_reference_completion`` lets the build's completed task
+    references complete a task a real class has registered (see the
+    model); recorded in ``BUILD_STARTED``'s metadata when set. A re-delivered
+    create must agree on both flags (409 ``build_id_conflict``)."""
     async with transaction(session):
         if build_id is not None:
             existing = await session.get(Build, build_id)
@@ -134,6 +140,12 @@ async def create_build(
                         f"build id {build_id} exists with plan_only="
                         f"{existing.plan_only}",
                     )
+                if existing.allow_reference_completion != allow_reference_completion:
+                    raise Conflict(
+                        "build_id_conflict",
+                        f"build id {build_id} exists with allow_reference_completion="
+                        f"{existing.allow_reference_completion}",
+                    )
                 return existing
         now = utc_now()
         build = Build(
@@ -145,6 +157,7 @@ async def create_build(
             root_task_ids=sorted(set(root_task_ids)),
             executor_metadata=executor_metadata,
             plan_only=plan_only,
+            allow_reference_completion=allow_reference_completion,
             status=BuildStatus.PENDING if plan_only else BuildStatus.RUNNING,
             started_at=None if plan_only else now,
             last_active_at=now,
@@ -164,7 +177,15 @@ async def create_build(
                     EventType.BUILD_STARTED,
                     at=now,
                     build_id=build.id,
-                    metadata={"plan_only": True} if plan_only else None,
+                    metadata={
+                        **({"plan_only": True} if plan_only else {}),
+                        **(
+                            {"allow_reference_completion": True}
+                            if allow_reference_completion
+                            else {}
+                        ),
+                    }
+                    or None,
                 )
             ],
         )

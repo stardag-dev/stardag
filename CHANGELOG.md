@@ -38,6 +38,12 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
     `409 task_identity_conflict`. A task row it creates (an id with no
     registered task) is `identity_provisional` with the reference's
     identity, until the first real registration overwrites it;
+  - its observation completes the task only while the identity is
+    provisional: on a task its own class has registered it is a no-op, so a
+    reference never overrules that class (an invalidation stands). A build
+    created with the new `allow_reference_completion: true` opts out, and
+    its references' observations apply like any other. The flag is stored
+    on the build and served on build reads;
   - it is never scheduled: the frontier never lists it as a discovery job
     or runnable, lists it under the new `blocked` key with
     `reason: reference_incomplete` while its task is not COMPLETED (after
@@ -47,9 +53,10 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   Reads add `is_reference` on instances (task, instance and plan-graph
   reads) and `identity_provisional` on tasks; all additions are additive.
   An older registry refuses an item carrying the field (422), and builds
-  without references send nothing new. Migration: two boolean columns,
-  `NOT NULL` with default false, `task_instance.is_reference` and
-  `task.identity_provisional` (catalog-only). Finish the rollout before
+  without references send nothing new. Migration: three boolean columns,
+  `NOT NULL` with default false, `task_instance.is_reference`,
+  `task.identity_provisional` and `build.allow_reference_completion`
+  (catalog-only). Finish the rollout before
   any build registers a reference: an older server still serving would
   misread reference rows. Rolling the image back is unsafe while any exist.
   Task reads list a task's references after its real instances.

@@ -129,20 +129,27 @@ class Harness:
             await s.commit()
         return deployment_id
 
-    async def new_build(self, roots: Sequence[RegistrationItem] = ()) -> UUID:
+    async def new_build(
+        self,
+        roots: Sequence[RegistrationItem] = (),
+        *,
+        allow_reference_completion: bool = False,
+    ) -> UUID:
         """A RUNNING build requesting ``roots`` (its ``root_task_ids``)."""
         build_id = uuid4()
         async with self.sf() as s:
             await s.execute(
                 text(
                     "INSERT INTO build (id, environment_id, name, root_task_ids,"
-                    " last_active_at, status) VALUES (:id, :env, 'b',"
-                    " CAST(:roots AS jsonb), now(), 'running')"
+                    " last_active_at, status, allow_reference_completion)"
+                    " VALUES (:id, :env, 'b', CAST(:roots AS jsonb), now(),"
+                    " 'running', :allow)"
                 ),
                 {
                     "id": build_id,
                     "env": ENV,
                     "roots": json.dumps(sorted({r.task_id for r in roots})),
+                    "allow": allow_reference_completion,
                 },
             )
             await s.execute(
@@ -296,10 +303,13 @@ class Harness:
         deployment_id: UUID | None = None,
         settings: Mapping[str, str] | None = None,
         seal: bool = False,
+        allow_reference_completion: bool = False,
     ) -> tuple[UUID, registration.PlanState]:
         """A new build with a first (active) plan; returns (build, plan)."""
         deployment_id = deployment_id or await self.new_deployment()
-        build_id = await self.new_build(roots)
+        build_id = await self.new_build(
+            roots, allow_reference_completion=allow_reference_completion
+        )
         plan = await self.plan(build_id, deployment_id, roots, settings=settings)
         if members:
             await self.register(plan.id, members)

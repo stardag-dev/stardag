@@ -4,8 +4,8 @@ The one registration path (engineering rule 2) for root, static and
 closure admission — and, from step 3, the dynamic one. See
 ``docs/design/registry-v2/design.md``, "Registration". Every public function
 here is one transaction and commits it; a refusal rolls all of it back. The
-per-item steps are in ``registration_chunk.py``; seal and closure in
-``plans.py``.
+per-item steps are in ``registration_chunk.py`` (its ``task`` step in
+``registration_tasks.py``); seal and closure in ``plans.py``.
 
 Locking, which is what makes concurrent registration safe (S16):
 

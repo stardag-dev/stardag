@@ -143,6 +143,11 @@ class BuildCreate(BaseModel):
     #: build is created PENDING (never RUNNING) and ends REGISTERED through
     #: ``POST /builds/{id}/registered``.
     plan_only: bool = False
+    #: Let this build's completed task references complete the referenced
+    #: task like any observation, also one a real class has registered. By
+    #: default a reference completes only a task whose identity is
+    #: provisional; on any other its observation is a no-op.
+    allow_reference_completion: bool = False
 
 
 class BuildResponse(BaseModel):
@@ -167,6 +172,8 @@ class BuildResponse(BaseModel):
     error_message: str | None
     #: Registers and runs nothing (``BuildCreate.plan_only``).
     plan_only: bool = False
+    #: ``BuildCreate.allow_reference_completion``.
+    allow_reference_completion: bool = False
 
 
 class BuildCompleteRequest(BaseModel):

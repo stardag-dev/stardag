@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from stardag_api.models import (
     AdmittedBy,
+    Build,
     EventType,
     Plan,
     PlanMember,
@@ -34,6 +35,11 @@ from stardag_api.services import event_log
 from stardag_api.services.errors import BadRequest, Conflict
 from stardag_api.services.event_log import EventClock
 from stardag_api.services.quotas import charge_instances
+from stardag_api.services.registration_tasks import (
+    check_references,
+    insert_tasks,
+    settle_provisional,
+)
 from stardag_api.services.transitions import (
     Transition,
     TransitionKind,
@@ -168,7 +174,7 @@ async def register_items(
     to ``/members`` only).
     """
     _check_clock_skew(items, now)
-    _check_references(items)
+    check_references(items)
     chunk = _Chunk(
         plan=plan,
         items=_sorted_items(items),
@@ -178,7 +184,9 @@ async def register_items(
     if not chunk.items:
         return MembersResult()
 
-    await _insert_tasks(session, environment_id, chunk)
+    rows = await insert_tasks(session, environment_id, chunk.items, now=now)
+    chunk.task_pk, chunk.task_status = rows.task_pk, rows.task_status
+    chunk.tasks_created, chunk.to_settle = rows.created, rows.to_settle
     await _insert_instances(session, environment_id, chunk)
     await charge_instances(session, environment_id, chunk.instances_created, now=now)
     if not from_yield:
@@ -218,168 +226,13 @@ def _check_clock_skew(items: Iterable[RegistrationItem], now: datetime) -> None:
             )
 
 
-def _check_references(items: Iterable[RegistrationItem]) -> None:
-    """A completed task reference states a done task and nothing about its
-    structure: ``observed_complete`` and no upstreams, or 400."""
-    for it in items:
-        if it.is_reference and (
-            not it.observed_complete or it.declared_upstreams != []
-        ):
-            raise BadRequest(
-                "reference_item_invalid",
-                "a completed task reference must be observed complete and"
-                " declare no upstreams (declared_upstreams = [])",
-                task_id=it.task_id,
-                instance_hash=it.instance_hash,
-            )
-
-
-async def _insert_tasks(
-    session: AsyncSession, environment_id: UUID, chunk: _Chunk
-) -> None:
-    """``task`` insert-if-absent by ``task_id``; an existing row must agree
-    on every identity-level column.
-
-    A completed task reference (``is_reference``) never takes part in that
-    comparison. Per task, the chunk's identity is its real items' (which
-    must agree with each other), or, with references only, the first
-    reference's, and a row created from it is ``identity_provisional``. A
-    real item that meets a provisional row overwrites the identity and
-    clears the flag (:func:`_settle_provisional`) — not here, but in the
-    chunk's one task-lock phase, so this step locks no ``task`` row.
-    """
-    firsts: dict[str, RegistrationItem] = {}
-    for it in chunk.items:
-        seen = firsts.get(it.task_id)
-        if seen is None or (seen.is_reference and not it.is_reference):
-            firsts[it.task_id] = it
-        elif not it.is_reference and _identity(seen) != _identity(it):
-            raise _identity_conflict(it.task_id, _identity(seen), _identity(it))
-    now = chunk.clock.now
-    created = (
-        await session.scalars(
-            pg_insert(Task)
-            .values(
-                [
-                    {
-                        "id": generate_uuid7(),
-                        "environment_id": environment_id,
-                        "task_id": it.task_id,
-                        "task_namespace": it.task_namespace,
-                        "task_name": it.task_name,
-                        "version": it.version,
-                        "output_uri": it.output_uri,
-                        "identity_provisional": it.is_reference,
-                        "status": TaskStatus.PENDING,
-                        "status_at": now,
-                        "created_at": now,
-                    }
-                    for it in firsts.values()
-                ]
-            )
-            .on_conflict_do_nothing(constraint="uq_task_environment_task_id")
-            .returning(Task.task_id)
-        )
-    ).all()
-    chunk.tasks_created = set(created)
-    rows = await session.execute(
-        select(
-            Task.task_id,
-            Task.id,
-            Task.status,
-            Task.task_namespace,
-            Task.task_name,
-            Task.version,
-            Task.output_uri,
-            Task.identity_provisional,
-        )
-        .where(Task.environment_id == environment_id, Task.task_id.in_(firsts))
-        .order_by(Task.task_id)
-    )
-    for task_id, pk, status, namespace, name, version, output_uri, prov in rows:
-        chunk.task_pk[task_id] = pk
-        chunk.task_status[task_id] = status
-        item = firsts[task_id]
-        if item.is_reference or task_id in chunk.tasks_created:
-            continue
-        recorded = (namespace, name, version, output_uri)
-        if prov:
-            chunk.to_settle[task_id] = (pk, item)
-        elif recorded != _identity(item):
-            raise _identity_conflict(task_id, recorded, _identity(item))
-
-
-async def _settle_provisional(
-    session: AsyncSession, task_id: str, task_pk: UUID, item: RegistrationItem
-) -> None:
-    """A real item met a row a reference created: write the item's identity
-    and clear ``identity_provisional``.
-
-    Guarded on the flag, so of two real chunks racing over one provisional
-    row exactly one writes: the other's ``UPDATE`` waits on the row lock,
-    re-evaluates the guard against the committed row, matches nothing, and
-    the identity it then reads is compared as for any recorded row (409
-    ``task_identity_conflict`` if the winner was another class). The
-    ``UPDATE`` takes ``FOR NO KEY UPDATE`` on the task row (no key column
-    changes), which an insert's ``FOR KEY SHARE`` does not wait for. It runs
-    in ``_apply_observations``' loop, so a chunk's task-row locks — these and
-    the observations' — are taken in one ``task_id``-ordered phase.
-    """
-    written = (
-        await session.execute(
-            update(Task)
-            .where(Task.id == task_pk, Task.identity_provisional)
-            .values(
-                task_namespace=item.task_namespace,
-                task_name=item.task_name,
-                version=item.version,
-                output_uri=item.output_uri,
-                identity_provisional=False,
-            )
-            .returning(Task.id)
-            .execution_options(synchronize_session=False)
-        )
-    ).one_or_none()
-    if written is not None:
-        return
-    row = (
-        await session.execute(
-            select(
-                Task.task_namespace, Task.task_name, Task.version, Task.output_uri
-            ).where(Task.id == task_pk)
-        )
-    ).one()
-    recorded = (row[0], row[1], row[2], row[3])
-    if recorded != _identity(item):
-        raise _identity_conflict(task_id, recorded, _identity(item))
-
-
-def _identity(it: RegistrationItem) -> tuple[str, str, str | None, str | None]:
-    return (it.task_namespace, it.task_name, it.version, it.output_uri)
-
-
-_IDENTITY_FIELDS = ("task_namespace", "task_name", "version", "output_uri")
-
-
-def _identity_conflict(
-    task_id: str, recorded: tuple[Any, ...], sent: tuple[Any, ...]
-) -> Conflict:
-    fields = [f for f, a, b in zip(_IDENTITY_FIELDS, recorded, sent) if a != b]
-    return Conflict(
-        "task_identity_conflict",
-        f"task {task_id} is recorded with another {', '.join(fields)}",
-        task_id=task_id,
-        fields=fields,
-    )
-
-
 async def _insert_instances(
     session: AsyncSession, environment_id: UUID, chunk: _Chunk
 ) -> None:
     """``task_instance`` insert-if-absent by ``(scope, instance_hash)``; an
     existing row must hold the same body (``instance_body_conflict``) and
     the same ``is_reference`` (``instance_reference_conflict``). A reference instance lands expanded with
-    no edges (``_check_references`` holds it to ``declared_upstreams =
+    no edges (``check_references`` holds it to ``declared_upstreams =
     []``)."""
     plan, now = chunk.plan, chunk.clock.now
     created = (
@@ -834,16 +687,28 @@ async def _apply_observations(
     is taken here, in one ordered pass.
 
     ``observed_complete = true`` → COMPLETED unless a live claim holds the
-    task; ``false`` on a COMPLETED task → PENDING, if the completion on
+    task (a completed task reference's: only while the task's identity is
+    provisional, unless the build has ``allow_reference_completion``);
+    ``false`` on a COMPLETED task → PENDING, if the completion on
     record precedes the observation. ``transition_task()`` re-reads the
     task under its row lock and decides; the read here only skips items
     that could not change anything.
     """
     completed = invalidated = 0
+    # A completed task reference completes a task only while its identity
+    # is provisional, unless the build opted in (``transition_reports``
+    # decides under the task row lock). Read once; set at build creation.
+    reference_completes = any(it.is_reference for it in chunk.items) and bool(
+        await session.scalar(
+            select(Build.allow_reference_completion).where(
+                Build.id == chunk.plan.build_id
+            )
+        )
+    )
     for it in chunk.items:
         settle = chunk.to_settle.pop(it.task_id, None)
         if settle is not None:
-            await _settle_provisional(session, it.task_id, *settle)
+            await settle_provisional(session, it.task_id, *settle)
         status = chunk.task_status[it.task_id]
         if it.observed_complete and status != TaskStatus.COMPLETED:
             kind = TransitionKind.OBSERVE_COMPLETE
@@ -856,7 +721,11 @@ async def _apply_observations(
             environment_id,
             task_pk=chunk.task_pk[it.task_id],
             plan_id=chunk.plan.id,
-            transition=Transition(kind, observed_at=it.observed_at),
+            transition=Transition(
+                kind,
+                observed_at=it.observed_at,
+                provisional_only=it.is_reference and not reference_completes,
+            ),
             now=chunk.clock.tick(),
         )
         if outcome.applied:

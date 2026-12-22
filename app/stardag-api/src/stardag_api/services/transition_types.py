@@ -87,6 +87,11 @@ class Transition:
     #: whose spawn never reported, decided under the task row lock that the
     #: ref record also takes, so the two cannot interleave.
     only_if_unspawned: bool = False
+    #: An observation stated by a completed task reference in a build without
+    #: ``allow_reference_completion``: applied only while the task's
+    #: identity is provisional (no real class has registered it), decided
+    #: under the task row lock.
+    provisional_only: bool = False
 
     @classmethod
     def start(

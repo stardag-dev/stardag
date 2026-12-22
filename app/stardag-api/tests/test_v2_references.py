@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -27,14 +28,9 @@ from sqlalchemy import text
 from stardag_api.schemas_v2 import RegistrationItem
 from stardag_api.services import plan_reads, reads, registration
 from stardag_api.services.errors import BadRequest, Conflict
-from stardag_api.services.event_log import EventClock
 from stardag_api.services.frontier import REFERENCE_INCOMPLETE
-from stardag_api.services.registration_chunk import (
-    _Chunk,
-    _insert_tasks,
-    _sorted_items,
-    register_items,
-)
+from stardag_api.services.registration_chunk import _sorted_items, register_items
+from stardag_api.services.registration_tasks import insert_tasks
 from tests.v2_support import ENV, Harness, item, observed, task_ids, utcnow
 
 
@@ -75,10 +71,18 @@ def own_identity(it: RegistrationItem) -> tuple:
     return (it.task_namespace, it.task_name, it.version, it.output_uri)
 
 
-async def referencing_build(h: Harness, ref: RegistrationItem, name: str = "Down"):
+async def referencing_build(
+    h: Harness,
+    ref: RegistrationItem,
+    name: str = "Down",
+    *,
+    allow_reference_completion: bool = False,
+):
     """A build whose root depends on ``ref``; returns (build, plan, down)."""
     down = item(name, upstreams=[ref])
-    build, plan = await h.planned([down], [ref, down])
+    build, plan = await h.planned(
+        [down], [ref, down], allow_reference_completion=allow_reference_completion
+    )
     return build, plan, down
 
 
@@ -197,12 +201,7 @@ async def test_reference_and_real_in_one_chunk_identity(session_factory):
         (_sorted_items([a, b]), None, True),
     ]:
         async with session_factory() as s:
-            chunk = _Chunk(
-                plan=None,  # type: ignore[arg-type]  # unused by _insert_tasks
-                items=chunk_items,
-                clock=EventClock(utcnow()),
-            )
-            await _insert_tasks(s, ENV, chunk)
+            await insert_tasks(s, ENV, chunk_items, now=utcnow())
             row = (
                 (
                     await s.execute(
@@ -269,6 +268,72 @@ async def test_reference_instance_cannot_turn_into_a_real_one(h: Harness):
     with pytest.raises(Conflict) as exc:
         await h.register(plan.id, [flipped])
     assert exc.value.code == "instance_reference_conflict"
+
+
+# --------------------------------------------------------------------------
+# A reference's observation: completes a provisional task only, by default
+# --------------------------------------------------------------------------
+
+
+async def test_reference_completes_a_provisional_task(h: Harness):
+    """No real class has registered the id: the reference's observation is
+    the only word on it, and completes the task."""
+    x = item("X")
+    build, _, down = await referencing_build(h, reference(x))
+    task = await h.task(x)
+    assert (task["identity_provisional"], task["status"]) == (True, "completed")
+    assert [e["type"] for e in await h.events(x, types=["task_observed_complete"])]
+    assert task_ids((await h.frontier(build)).runnable) == {down.task_id}
+
+
+async def test_reference_does_not_complete_a_real_task(h: Harness):
+    """A task its own class has registered, not COMPLETED: the reference's
+    observation is a no-op, and the reference member is blocked."""
+    x = item("X")
+    await h.planned([x], [observed(x, False)])
+    ref = reference(x)
+    build, _, _ = await referencing_build(h, ref)
+    assert (await h.task(x))["status"] == "pending"
+    assert not await h.events(x, types=["task_observed_complete"])
+    frontier = await h.frontier(build)
+    assert task_ids(frontier.blocked) == {x.task_id}
+    assert frontier.blocked[0].reason == REFERENCE_INCOMPLETE
+    assert not frontier.runnable
+
+
+async def test_reference_completes_a_real_task_when_the_build_opts_in(h: Harness):
+    """``allow_reference_completion`` on the build: the reference's
+    observation applies like any observation, also on a real task."""
+    x = item("X")
+    await h.planned([x], [observed(x, False)])
+    build, _, down = await referencing_build(
+        h, reference(x), allow_reference_completion=True
+    )
+    task = await h.task(x)
+    assert (task["identity_provisional"], task["status"]) == (False, "completed")
+    frontier = await h.frontier(build)
+    assert task_ids(frontier.runnable) == {down.task_id}
+    assert not frontier.blocked
+
+
+async def test_reference_does_not_overrule_an_invalidation(h: Harness):
+    """The review's scenario: a reference completed X while it was
+    provisional; X's own class then registers it and observes its target
+    gone. A later observation re-sent by the reference leaves X invalidated
+    (its build is blocked), so nothing downstream of the real class runs
+    against a missing output."""
+    x = item("X")
+    ref = reference(x)
+    build, plan, _ = await referencing_build(h, ref)
+    assert (await h.task(x))["status"] == "completed"
+
+    await h.planned([x], [observed(x, False)])
+    task = await h.task(x)
+    assert (task["identity_provisional"], task["status"]) == (False, "pending")
+
+    await h.register(plan.id, [observed(ref, True)])
+    assert (await h.task(x))["status"] == "pending"
+    assert task_ids((await h.frontier(build)).blocked) == {x.task_id}
 
 
 # --------------------------------------------------------------------------
@@ -364,6 +429,28 @@ async def test_reads_expose_the_flags(h: Harness, session_factory):
         assert (
             await reads.get_task(s, ENV, down.task_id)
         ).identity_provisional is False
+
+
+async def test_build_flag_on_the_wire(client):
+    """``allow_reference_completion`` is accepted at build creation, stored,
+    served on build reads, and false by default; a re-delivered create with
+    the other value is 409 ``build_id_conflict``."""
+    root = item("Root")
+    build_id = str(uuid4())
+    body = {"id": build_id, "root_task_ids": [root.task_id]}
+    response = await client.post(
+        "/api/v2/builds", json={**body, "allow_reference_completion": True}
+    )
+    assert response.status_code in (200, 201), response.text
+    assert response.json()["allow_reference_completion"] is True
+    response = await client.get(f"/api/v2/builds/{build_id}")
+    assert response.json()["allow_reference_completion"] is True
+    response = await client.post("/api/v2/builds", json=body)
+    assert response.status_code == 409, response.text
+    response = await client.post(
+        "/api/v2/builds", json={"root_task_ids": [root.task_id]}
+    )
+    assert response.json()["allow_reference_completion"] is False
 
 
 async def test_reference_route_shapes(client, h: Harness):
