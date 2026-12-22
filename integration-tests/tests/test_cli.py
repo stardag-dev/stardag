@@ -27,21 +27,26 @@ def run_stardag_cli(
     # Use the integration-tests directory where stardag is installed as a dependency
     integration_tests_dir = Path(__file__).parent.parent
 
-    # Merge environment
-    full_env = os.environ.copy()
-    if env:
-        full_env.update(env)
+    # The CLI sees only the stardag configuration the test gives it: no
+    # inherited STARDAG_* variables, and -- unless the test sets HOME -- an
+    # empty home, so the developer's ~/.stardag/config.toml and credentials
+    # are never read.
+    full_env = {k: v for k, v in os.environ.items() if not k.startswith("STARDAG_")}
+    with tempfile.TemporaryDirectory() as default_home:
+        full_env["HOME"] = default_home
+        if env:
+            full_env.update(env)
 
-    # Run the CLI via the console script entry point
-    cmd = ["uv", "run", "stardag", *args]
-    result = subprocess.run(
-        cmd,
-        cwd=str(cwd or integration_tests_dir),
-        capture_output=True,
-        text=True,
-        env=full_env,
-        check=False,
-    )
+        # Run the CLI via the console script entry point
+        cmd = ["uv", "run", "stardag", *args]
+        result = subprocess.run(
+            cmd,
+            cwd=str(cwd or integration_tests_dir),
+            capture_output=True,
+            text=True,
+            env=full_env,
+            check=False,
+        )
 
     if check and result.returncode != 0:
         # Include stderr in error message for better debugging

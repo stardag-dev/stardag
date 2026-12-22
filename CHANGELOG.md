@@ -13,8 +13,15 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   tool from its user config -- the real home's `~/.stardag/config.toml` no
   longer equals the user config path, so any working directory below the
   real home used to pick it up as a _project_ config, profile and registry
-  included. The real home is now recognised from the account database as
-  well as from `HOME`. Project configs elsewhere are found as before.
+  included. The account's home directory is now recognised from the account
+  database (`pwd`) as well as from `HOME`. That part is POSIX only; on
+  Windows only the home `Path.home()` reports is skipped. One case this
+  changes on purpose: a deployment that overrides `HOME` and keeps a
+  `.stardag/config.toml` in the service user's own (`pwd`) home as its
+  project config, for example a container whose app root is that home, no
+  longer finds it. Move it to a subdirectory, or point `HOME` at that
+  directory so it is read as the user config. Project configs elsewhere are
+  found as before.
 - **The fallback default target root follows the current home directory.**
   Config loading resolved `~/.stardag/local-target-roots/default/default`
   once at import (`DEFAULT_TARGET_ROOT`), so a `HOME` changed afterwards
@@ -26,7 +33,12 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   offline config with a local target root, and the registry provider reset.
   The SDK suite and the markdown docs tests use it for every test, so a
   local run no longer reaches the registry named by the developer's default
-  profile; the docs tests also fail on any HTTP request.
+  profile; the docs tests also fail on any HTTP request. Outside a requested
+  live Modal tier it also hides `~/.modal.toml` (`MODAL_CONFIG_PATH` points
+  at a nonexistent file). `stardag.testing.no_http_requests()` is the HTTP
+  tripwire (httpx, and aiohttp when installed). The integration tests use
+  the helper too, and run the CLI with an empty `HOME` and no inherited
+  `STARDAG_*` variables.
 - **The live Modal tier no longer runs on a bare `pytest`.** In the default
   `auto` mode it now needs `STARDAG_MODAL_TEST_PROFILE` or
   `STARDAG_MODAL_TEST_WORKSPACE` to name the intended workspace, and skips

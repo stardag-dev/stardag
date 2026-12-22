@@ -28,6 +28,62 @@ from stardag.utils.env import temp_env_vars
 from stardag.utils.resource_provider import _ResourceUnset
 
 
+_LIVE_TIER_REQUIRED = ("1", "true", "require")
+
+
+def _live_modal_tier_requested() -> bool:
+    """Whether this run asks for the live Modal tier (read before the
+    ``STARDAG_*`` variables are cleared)."""
+    mode = os.environ.get("STARDAG_MODAL_LIVE_TESTS", "").strip().lower()
+    return mode in _LIVE_TIER_REQUIRED or bool(
+        os.environ.get("STARDAG_MODAL_TEST_PROFILE")
+        or os.environ.get("STARDAG_MODAL_TEST_WORKSPACE")
+    )
+
+
+@contextmanager
+def no_http_requests() -> typing.Generator[None, None, None]:
+    """Make every HTTP request through httpx (and aiohttp, if installed) raise.
+
+    A tripwire for code that is meant to stay offline: a request can then
+    only mean configuration leaked in from somewhere.
+    """
+    import httpx
+
+    def _refuse(url: object) -> typing.NoReturn:
+        raise AssertionError(f"unexpected HTTP request: {url}")
+
+    def _httpx(self, request: httpx.Request):
+        _refuse(request.url)
+
+    async def _httpx_aio(self, request: httpx.Request):
+        _refuse(request.url)
+
+    patches: list[tuple[object, str, object]] = [
+        (httpx.HTTPTransport, "handle_request", _httpx),
+        (httpx.AsyncHTTPTransport, "handle_async_request", _httpx_aio),
+    ]
+    try:
+        import aiohttp  # pyright: ignore[reportMissingImports]
+    except ImportError:
+        pass
+    else:
+
+        async def _aiohttp(self, method, str_or_url, *args, **kwargs):
+            _refuse(str_or_url)
+
+        patches.append((aiohttp.ClientSession, "_request", _aiohttp))
+
+    originals = [(owner, name, owner.__dict__[name]) for owner, name, _ in patches]  # type: ignore[attr-defined]
+    try:
+        for owner, name, replacement in patches:
+            setattr(owner, name, replacement)
+        yield
+    finally:
+        for owner, name, original in originals:
+            setattr(owner, name, original)
+
+
 @contextmanager
 def hermetic_stardag_config(root: Path) -> typing.Generator[StardagConfig, None, None]:
     """Run the enclosed code offline, isolated from ambient stardag config.
@@ -48,11 +104,14 @@ def hermetic_stardag_config(root: Path) -> typing.Generator[StardagConfig, None,
       the registry in effect before is restored, so the helper nests inside
       an outer registry override.
 
-    Modal's own config is left reachable: ``MODAL_CONFIG_PATH`` is pinned to
-    the real ``~/.modal.toml`` (unless already set), so an explicitly enabled
-    live Modal test -- and the subprocesses it starts -- still authenticate
-    with the selected profile. Whether Modal is reached at all is decided by
-    the live-test guard, not here.
+    Modal's config file is hidden too: ``MODAL_CONFIG_PATH`` points at a
+    nonexistent file, so neither this process (if it has not imported
+    ``modal`` yet) nor a subprocess finds a Modal profile. The exception is a
+    run that asks for the live Modal tier (``STARDAG_MODAL_LIVE_TESTS=1``, or
+    ``STARDAG_MODAL_TEST_PROFILE`` / ``STARDAG_MODAL_TEST_WORKSPACE`` set):
+    there it is pinned to the real ``~/.modal.toml`` (unless already set), so
+    live tests and the subprocesses they start still authenticate with the
+    selected profile.
 
     A test can still override any of these on top, and a test that clears the
     config cache and reloads gets the isolated home rather than the real one.
@@ -88,9 +147,13 @@ def hermetic_stardag_config(root: Path) -> typing.Generator[StardagConfig, None,
     )
     stardag_env_vars = [var for var in os.environ if var.startswith("STARDAG_")]
     env_overrides: dict[str, str | None] = {var: None for var in stardag_env_vars}
-    real_modal_config = Path("~/.modal.toml").expanduser()
-    if "MODAL_CONFIG_PATH" not in os.environ and real_modal_config.exists():
-        env_overrides["MODAL_CONFIG_PATH"] = str(real_modal_config)
+    if _live_modal_tier_requested():
+        real_modal_config = Path("~/.modal.toml").expanduser()
+        if "MODAL_CONFIG_PATH" not in os.environ and real_modal_config.exists():
+            env_overrides["MODAL_CONFIG_PATH"] = str(real_modal_config)
+    else:
+        # Deliberately nonexistent: Modal then runs without a profile.
+        env_overrides["MODAL_CONFIG_PATH"] = str(root / "no-modal-config.toml")
     env_overrides["HOME"] = str(home)
     if os.name == "nt" or "USERPROFILE" in os.environ:
         env_overrides["USERPROFILE"] = str(home)

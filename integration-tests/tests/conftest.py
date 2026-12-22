@@ -22,6 +22,28 @@ from stardag_integration_tests.docker_fixtures import (
     ServiceEndpoints,
 )
 
+
+@pytest.fixture(autouse=True)
+def hermetic_stardag(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> typing.Generator[None, None, None]:
+    """Keep the SDK, in this process, away from the developer's stardag config.
+
+    The tests talk to the docker-compose registry through an explicit
+    ``APIRegistry(api_url=..., api_key=...)``, but config is still resolved
+    for everything else, and loading it from the developer's default profile
+    can reach that profile's registry (an access-token refresh, for one).
+    ``hermetic_stardag_config`` gives an offline config and an empty ``HOME``;
+    ``STARDAG_NO_REGISTRY=1`` keeps a reload offline too. The CLI tests run
+    their subprocesses with an environment of their own (``run_stardag_cli``).
+    """
+    from stardag.testing import hermetic_stardag_config, temp_env_vars
+
+    with hermetic_stardag_config(tmp_path_factory.mktemp("hermetic-config")):
+        with temp_env_vars({"STARDAG_NO_REGISTRY": "1"}):
+            yield
+
+
 # --- v2 SDK build helpers -----------------------------------------------
 #
 # The v2 registry ties task registration to the plan protocol (design.md,

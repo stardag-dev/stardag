@@ -108,20 +108,14 @@ def hermetic_config(
 
 
 @pytest.fixture(scope="function", autouse=True)
-def no_http_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_http_requests() -> typing.Generator[None, None, None]:
     """Fail any example that makes an HTTP request.
 
     The guard behind ``hermetic_config``: no example needs the network, so a
     request can only mean configuration leaked in from somewhere -- most
     likely a registry named by the developer's default profile.
     """
-    import httpx
+    from stardag.testing import no_http_requests as _no_http_requests
 
-    def _refuse(self, request: httpx.Request):
-        raise AssertionError(f"unexpected HTTP request in a docs test: {request.url}")
-
-    async def _refuse_aio(self, request: httpx.Request):
-        _refuse(self, request)
-
-    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _refuse)
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _refuse_aio)
+    with _no_http_requests():
+        yield

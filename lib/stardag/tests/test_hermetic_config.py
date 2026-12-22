@@ -20,6 +20,7 @@ import pytest
 import stardag as sd
 from stardag import LocalFileTarget
 from stardag.config import (
+    StardagConfig,
     TargetConfig,
     clear_config_cache,
     config_provider,
@@ -37,12 +38,26 @@ class _HermeticIntTask(sd.Task[int]):
         self._save(self.value)
 
 
+def test_baseline_is_the_hermetic_helper(hermetic_config: StardagConfig):
+    """What only the helper makes true -- so this fails if the isolation is
+    removed, even on a machine with no stardag config at all (CI), and
+    whatever earlier tests cached."""
+    assert config_provider.get() is hermetic_config
+    assert config_provider.get().registry is None
+    target_root = Path(hermetic_config.target.roots["default"])
+    assert Path.home() == target_root.parent / "home"
+    assert not (Path.home() / ".stardag").exists()
+    assert isinstance(registry_provider.get(), NoOpRegistry)
+
+
 def test_config_is_offline_by_default():
     """No ambient registry leaks into the suite."""
     assert config_provider.get().registry is None
 
 
-def test_home_is_an_empty_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_home_is_an_empty_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, http_requests: list[str]
+):
     """``~/.stardag`` -- the user config, credentials and caches -- resolves to
     an empty temp directory, so a test that clears the config cache and
     reloads cannot read the developer's user config.
@@ -54,10 +69,11 @@ def test_home_is_an_empty_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert not (Path.home() / ".stardag").exists()
     clear_config_cache()
     assert load_config().registry is None
+    assert http_requests == []
 
 
 def test_reloaded_default_target_root_is_under_the_isolated_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, http_requests: list[str]
 ):
     """A reload falls back to the default target root under the *current*
     home, not the one resolved when stardag was imported."""
@@ -66,6 +82,7 @@ def test_reloaded_default_target_root_is_under_the_isolated_home(
     root = load_config().target.roots["default"]
     assert Path(root).is_relative_to(Path.home())
     assert TargetConfig().roots["default"] == root
+    assert http_requests == []
 
 
 def test_default_target_root_is_local():
@@ -162,9 +179,12 @@ def _build_one() -> None:
     sd.build(_HermeticIntTask(value=7))
 
 
-def test_baseline_build_makes_no_request(developer_machine, http_requests):
+def test_baseline_build_makes_no_request(
+    developer_machine, http_requests, hermetic_config: StardagConfig
+):
     """Under the suite's baseline, a build with the default registry stays
     offline -- the developer's profile is never resolved."""
+    assert config_provider.get() is hermetic_config
     _build_one()
     assert http_requests == []
     assert isinstance(registry_provider.get(), NoOpRegistry)
@@ -224,18 +244,69 @@ def test_helper_restores_an_enclosing_registry_override(tmp_path: Path):
         assert registry_provider.get() is outer
 
 
-def test_helper_keeps_the_modal_config_reachable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "live_tier_var",
+    [
+        ("STARDAG_MODAL_LIVE_TESTS", "1"),
+        ("STARDAG_MODAL_TEST_PROFILE", "some-profile"),
+        ("STARDAG_MODAL_TEST_WORKSPACE", "some-workspace"),
+    ],
+)
+def test_helper_keeps_the_modal_config_reachable_for_the_live_tier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_tier_var
 ):
-    """``HOME`` moves, but an explicitly enabled live Modal test (and its
-    subprocesses) still find the selected Modal profile."""
+    """``HOME`` moves, but a run that asks for the live Modal tier (and the
+    subprocesses its tests start) still finds the selected Modal profile."""
     real_home = tmp_path / "real-home"
     real_home.mkdir()
     (real_home / ".modal.toml").write_text("")
     monkeypatch.setenv("HOME", str(real_home))
     monkeypatch.delenv("MODAL_CONFIG_PATH", raising=False)
+    monkeypatch.setenv(*live_tier_var)
 
     with hermetic_stardag_config(tmp_path / "hermetic"):
         assert Path.home() != real_home
         assert os.environ["MODAL_CONFIG_PATH"] == str(real_home / ".modal.toml")
     assert "MODAL_CONFIG_PATH" not in os.environ
+
+
+@pytest.mark.parametrize("live_tests", [None, "0", "auto"])
+def test_helper_hides_the_modal_config_otherwise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_tests
+):
+    """Without a request for the live tier, Modal finds no profile at all."""
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    (real_home / ".modal.toml").write_text("")
+    monkeypatch.setenv("HOME", str(real_home))
+    monkeypatch.setenv("MODAL_CONFIG_PATH", str(real_home / ".modal.toml"))
+    for var in ("STARDAG_MODAL_TEST_PROFILE", "STARDAG_MODAL_TEST_WORKSPACE"):
+        monkeypatch.delenv(var, raising=False)
+    if live_tests is None:
+        monkeypatch.delenv("STARDAG_MODAL_LIVE_TESTS", raising=False)
+    else:
+        monkeypatch.setenv("STARDAG_MODAL_LIVE_TESTS", live_tests)
+
+    with hermetic_stardag_config(tmp_path / "hermetic"):
+        hidden = Path(os.environ["MODAL_CONFIG_PATH"])
+        assert not hidden.exists()
+        assert hidden.is_relative_to(tmp_path / "hermetic")
+    assert os.environ["MODAL_CONFIG_PATH"] == str(real_home / ".modal.toml")
+
+
+def test_no_http_requests_trips_on_httpx_and_aiohttp():
+    from stardag.testing import no_http_requests
+
+    with no_http_requests():
+        with pytest.raises(AssertionError, match="unexpected HTTP request"):
+            httpx.get("http://127.0.0.1:9/")
+        aiohttp = pytest.importorskip("aiohttp")
+
+        async def _get():
+            async with aiohttp.ClientSession() as session:
+                await session.get("http://127.0.0.1:9/")
+
+        import asyncio
+
+        with pytest.raises(AssertionError, match="unexpected HTTP request"):
+            asyncio.run(_get())

@@ -84,3 +84,17 @@ def hermetic_config(
     with hermetic_stardag_config(tmp_path_factory.mktemp("hermetic-config")):
         with temp_env_vars({"STARDAG_NO_REGISTRY": "1"}):
             yield
+
+
+@pytest.fixture(scope="function", autouse=True)
+def no_http_requests() -> typing.Generator[None, None, None]:
+    """Fail any example that makes an HTTP request.
+
+    The guard behind ``hermetic_config``: no example needs the network, so a
+    request can only mean configuration leaked in from somewhere -- most
+    likely a registry named by the developer's default profile.
+    """
+    from stardag.testing import no_http_requests as _no_http_requests
+
+    with _no_http_requests():
+        yield

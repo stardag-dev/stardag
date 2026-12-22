@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from stardag.config import StardagConfig
 from stardag.target import (
     InMemoryFileTarget,
     target_factory_provider,
@@ -91,7 +92,7 @@ def cleared_stardag_env_vars() -> typing.Generator[None, None, None]:
 def hermetic_config(
     cleared_stardag_env_vars: None,
     tmp_path_factory: pytest.TempPathFactory,
-) -> typing.Generator[None, None, None]:
+) -> typing.Generator[StardagConfig, None, None]:
     """Isolate every test from the developer's ambient stardag configuration.
 
     Config is resolved not only from ``STARDAG_*`` env vars (which
@@ -111,8 +112,16 @@ def hermetic_config(
     monkeypatched sources are unaffected (the clear drops this override, and it
     is re-established for the next test).
     """
-    with hermetic_stardag_config(tmp_path_factory.mktemp("hermetic-config")):
-        yield
+    with hermetic_stardag_config(tmp_path_factory.mktemp("hermetic-config")) as config:
+        yield config
+
+
+@pytest.fixture(scope="function", autouse=True)
+def no_http_requests() -> None:
+    """Overrides the HTTP tripwire of ``lib/stardag/conftest.py`` (meant for
+    the docstring examples) with a no-op: some tests here legitimately talk
+    HTTP to a local server (Prefect's ephemeral API). The registry guard
+    tests in ``test_hermetic_config.py`` set their own tripwire."""
 
 
 @pytest.fixture(scope="function", autouse=True)
