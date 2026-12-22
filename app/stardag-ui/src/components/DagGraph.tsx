@@ -30,6 +30,7 @@ import { LayoutToggle } from "./LayoutToggle";
 import { TaskNode, type TaskNodeData } from "./TaskNode";
 import {
   createPositionCache,
+  FIT_VIEW_PADDING,
   MAX_LABEL_CHARS,
   type LayoutDirection,
   type PositionCache,
@@ -386,9 +387,9 @@ export function DagGraph({
         }}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
-        colorMode={colorMode}
+        forceColorMode={colorMode}
         fitView
-        fitViewOptions={{ padding: 0.2 }}
+        fitViewOptions={{ padding: FIT_VIEW_PADDING }}
         minZoom={0.3}
         maxZoom={2}
       >
