@@ -211,3 +211,56 @@ class TestDisabled:
 
         with pytest.raises(SKIPPED, match="disabled"):
             _live.live_modal_guard()
+
+
+class TestAutoModeNeedsAPin:
+    """``auto`` runs the tier only when something names the intended workspace.
+
+    A bare test run on a developer machine must make no Modal call: the
+    ambient Modal profile can point at any workspace, and the credential
+    check creates a volume in it.
+    """
+
+    @pytest.fixture
+    def nothing_is_looked_up(self, monkeypatch, volume_spy):
+        def _explode():
+            raise AssertionError("nothing should be looked up without a pin")
+
+        monkeypatch.setattr(_live, "_active_modal_workspace", _explode)
+        monkeypatch.setattr(_live, "_active_modal_profile", _explode)
+        return volume_spy
+
+    @pytest.mark.parametrize("mode", [None, "auto"])
+    def test_auto_without_a_pin_skips_without_any_modal_call(
+        self, monkeypatch, nothing_is_looked_up, mode
+    ):
+        if mode is None:
+            monkeypatch.delenv("STARDAG_MODAL_LIVE_TESTS", raising=False)
+        else:
+            monkeypatch.setenv("STARDAG_MODAL_LIVE_TESTS", mode)
+        monkeypatch.delenv("STARDAG_MODAL_TEST_WORKSPACE", raising=False)
+
+        with pytest.raises(SKIPPED, match="STARDAG_MODAL_TEST_PROFILE"):
+            _live.live_modal_guard()
+        assert nothing_is_looked_up == []
+
+    def test_auto_with_a_workspace_pin_proceeds(
+        self, monkeypatch, workspace, volume_spy
+    ):
+        monkeypatch.delenv("STARDAG_MODAL_LIVE_TESTS", raising=False)
+        monkeypatch.setenv("STARDAG_MODAL_TEST_WORKSPACE", "some-workspace")
+        workspace("some-workspace")
+
+        with pytest.raises(AssertionError, match="stop here"):
+            _live.live_modal_guard("a-volume")
+        assert volume_spy == ["a-volume"]
+
+    def test_auto_with_a_profile_pin_proceeds(self, monkeypatch, volume_spy):
+        monkeypatch.delenv("STARDAG_MODAL_LIVE_TESTS", raising=False)
+        monkeypatch.delenv("STARDAG_MODAL_TEST_WORKSPACE", raising=False)
+        monkeypatch.setenv("STARDAG_MODAL_TEST_PROFILE", "some-profile")
+        monkeypatch.setattr(_live, "_active_modal_profile", lambda: "some-profile")
+
+        with pytest.raises(AssertionError, match="stop here"):
+            _live.live_modal_guard("a-volume")
+        assert volume_spy == ["a-volume"]

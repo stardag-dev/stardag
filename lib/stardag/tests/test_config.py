@@ -127,6 +127,57 @@ class TestFindProjectConfig:
         monkeypatch.chdir(tmp_path)
         assert find_project_config() is None
 
+    @pytest.fixture
+    def account_home(self, tmp_path, monkeypatch):
+        """The account's home directory as ``pwd`` reports it -- the real
+        home, whatever ``HOME`` says -- holding a user config."""
+        pwd = pytest.importorskip("pwd")
+        home = tmp_path / "account-home"
+        write_toml(home / ".stardag" / "config.toml", "[default]\nprofile = 'x'\n")
+        monkeypatch.setattr(
+            pwd, "getpwuid", lambda uid: type("E", (), {"pw_dir": str(home)})()
+        )
+        return home
+
+    def test_skips_the_real_home_config_when_home_is_overridden(
+        self, tmp_path, monkeypatch, account_home
+    ):
+        """With ``HOME`` pointed elsewhere, the real home's ``.stardag`` no
+        longer equals the user config path, but it is still not a project."""
+        fake_home = tmp_path / "fake-home"
+        fake_home.mkdir()
+        monkeypatch.setattr(Path, "home", lambda: fake_home)
+        workdir = account_home / "code" / "project"
+        workdir.mkdir(parents=True)
+        monkeypatch.chdir(workdir)
+
+        assert find_project_config() is None
+
+    def test_skips_the_user_config_below_home(self, monkeypatch, account_home):
+        monkeypatch.setattr(Path, "home", lambda: account_home)
+        workdir = account_home / "code" / "project"
+        workdir.mkdir(parents=True)
+        monkeypatch.chdir(workdir)
+
+        assert find_project_config() is None
+
+    def test_finds_a_project_below_the_real_home_when_home_is_overridden(
+        self, tmp_path, monkeypatch, account_home
+    ):
+        """A real project config is still found, and wins over the skipped
+        home config further up."""
+        fake_home = tmp_path / "fake-home"
+        fake_home.mkdir()
+        monkeypatch.setattr(Path, "home", lambda: fake_home)
+        project = account_home / "code" / "project"
+        config_path = project / ".stardag" / "config.toml"
+        write_toml(config_path, "[default]\nprofile = 'local'\n")
+        workdir = project / "src"
+        workdir.mkdir(parents=True)
+        monkeypatch.chdir(workdir)
+
+        assert find_project_config() == config_path
+
 
 class TestLoadConfig:
     def test_returns_defaults_when_no_config_files(self, temp_stardag_dir, monkeypatch):

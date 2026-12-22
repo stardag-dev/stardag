@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -111,21 +112,58 @@ def get_access_token_cache_path(
     )
 
 
+def _home_directories() -> set[Path]:
+    """Every directory that is a home directory of the current user.
+
+    ``Path.home()`` follows ``HOME`` (``USERPROFILE`` on Windows), so with
+    ``HOME`` overridden -- a common way to isolate a tool from its user
+    config -- it no longer names the user's real home. The account database
+    (``pwd``, POSIX only) still does, so both are included.
+    """
+    homes: set[Path] = set()
+    try:
+        homes.add(Path.home())
+    except RuntimeError:  # no home directory can be determined
+        pass
+    try:
+        import pwd
+
+        homes.add(Path(pwd.getpwuid(os.getuid()).pw_dir))
+    except (ImportError, KeyError, AttributeError, OSError):
+        pass
+    return {_resolved(home) for home in homes}
+
+
+def _resolved(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except OSError:
+        return path.absolute()
+
+
 def find_project_config() -> Path | None:
     """Find .stardag/config.toml in current directory or parents.
 
-    The user config (``~/.stardag/config.toml``) is never a project config,
-    even for a working directory under the home directory: it is skipped.
+    A user config is never a project config, even for a working directory
+    under the home directory: ``.stardag/config.toml`` directly in a home
+    directory is skipped. That covers the current user config
+    (``get_user_config_path()``) and also the real home's config when
+    ``HOME`` is overridden, which would otherwise be picked up as a project
+    config by any working directory below the real home.
 
     Returns:
         Path to project config if found, None otherwise.
     """
     current = Path.cwd()
     user_config = get_user_config_path()
+    homes = _home_directories()
     for directory in [current, *current.parents]:
         config_path = directory / ".stardag" / "config.toml"
-        if config_path.exists() and config_path != user_config:
-            return config_path
+        if not config_path.exists() or config_path == user_config:
+            continue
+        if _resolved(directory) in homes:
+            continue
+        return config_path
     return None
 
 
