@@ -608,7 +608,8 @@ item: they are per claim, and travel on the claiming start.
 
 **Completed task references** (STA-191). A reference states an already
 built task by its `task_id` from a class other than the task's own: the
-original class may be gone, or the asset was not built by Stardag at all.
+task was built, but its class is gone or no longer validates its stored
+body.
 Its item carries `is_reference: true`, the referenced `task_id`, the
 reference class's namespace, name, version and output URI, and its own body
 and instance hash; it must be `observed_complete: true` with
@@ -620,7 +621,8 @@ task itself and its id is unchanged. These rules make that safe:
 - **Identity.** A reference never takes part in the task identity
   comparison, against the recorded row or another item of its chunk; within
   a chunk the real items define the task's identity. A `task` row created
-  by a reference (an id with no registered task) takes the reference's
+  by a reference (the referenced task was built but never registered in
+  this registry environment) takes the reference's
   identity with `identity_provisional = true`; the first real item to meet
   it overwrites the four identity columns and clears the flag, with an
   `UPDATE … WHERE identity_provisional` so that of two real chunks racing

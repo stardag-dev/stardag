@@ -35,7 +35,8 @@ class RegistrationItem(BaseModel):
 
     ``is_reference`` marks a **completed task reference**: an instance of
     the completion ``task_id`` stated by another class, by id only (the
-    task's own class may be gone, or the asset was not built by Stardag).
+    task was built, but its class is gone or no longer validates its stored
+    body).
     Its namespace, name, version and output URI are the reference class's
     and never conflict with the task's own; it must be observed complete
     and declare no upstreams (400 ``reference_item_invalid``), and the

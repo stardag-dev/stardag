@@ -145,9 +145,10 @@ class Task(EnvironmentScopedMixin, Base):
     output_uri: Mapped[str | None] = mapped_column(String(2048))
     # The four identity columns above were set by a completed task reference
     # (an instance with ``is_reference``), not by the task's own class: the
-    # id had no registered task yet. A reference never conflicts on identity,
-    # and the first registration of a real (non-reference) item overwrites
-    # the four columns and clears this flag.
+    # referenced task was built but never registered in this environment. A
+    # reference never conflicts on identity, and the first registration of a
+    # real (non-reference) item overwrites the four columns and clears this
+    # flag.
     identity_provisional: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )

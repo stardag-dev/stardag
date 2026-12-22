@@ -28,15 +28,15 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 - **New: completed task references** (STA-191). A registration item may
   carry `is_reference: true`: an already built task referenced by its
-  `task_id` from a class other than its own (the original class may be
-  gone, or the asset was not built by Stardag). It registers as an instance
+  `task_id` from a class other than its own (the task was built, but its
+  class is gone or no longer validates its stored body). It registers as an instance
   of the referenced completion, so downstream task ids are unchanged, and:
 
   - it must be observed complete with `declared_upstreams: []` (400
     `reference_item_invalid`), and lands expanded with no edges;
   - it never takes part in the task identity comparison, so it never gets
-    `409 task_identity_conflict`. A task row it creates (an id with no
-    registered task) is `identity_provisional` with the reference's
+    `409 task_identity_conflict`. A task row it creates (the task was
+    built but never registered in this environment) is `identity_provisional` with the reference's
     identity, until the first real registration overwrites it;
   - its observation completes the task only while the identity is
     provisional: on a task its own class has registered it is a no-op, so a

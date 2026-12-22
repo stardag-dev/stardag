@@ -1,8 +1,8 @@
 """add completed task references: is_reference, identity_provisional, build opt-in
 
 A completed task reference states an already built task by its id, from a
-class other than the task's own (the original class may be gone, or the
-asset was never built by Stardag). It registers as an instance of the
+class other than the task's own (the task was built, but its class is
+gone or no longer validates its stored body). It registers as an instance of the
 referenced completion (STA-191):
 
 - ``task_instance.is_reference``: the instance is a reference. It lands

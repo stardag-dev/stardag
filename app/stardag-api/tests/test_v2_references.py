@@ -1,8 +1,8 @@
 """Completed task references (``api-pg`` tier).
 
 A completed task reference states an already built task by its id, from a
-class other than the task's own: the original class may be gone, or the
-asset was not built by Stardag. It registers as an instance of the
+class other than the task's own: the task's class is gone or no longer
+validates its stored body. It registers as an instance of the
 referenced completion with ``is_reference``. Written from design.md,
 "Registration" and "The runnable rule":
 
@@ -116,9 +116,10 @@ async def test_reference_item_must_be_complete_and_edgeless(h: Harness, update):
 
 
 async def test_reference_before_real_is_provisional_then_overwritten(h: Harness):
-    """An id with no registered task: the reference creates the row with its
-    own identity, provisional, and COMPLETED (it was observed complete). A
-    later real registration overwrites the identity and clears the flag."""
+    """A task built but never registered in this environment: the reference
+    creates the row with its own identity, provisional, and COMPLETED (it
+    was observed complete). A later real registration overwrites the
+    identity and clears the flag."""
     x = item("X", output_uri="s3://bucket/x")
     ref = reference(x)
     build, plan, down = await referencing_build(h, ref)
