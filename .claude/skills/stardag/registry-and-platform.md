@@ -41,6 +41,12 @@ What a user of the SDK needs from this:
   task, delete its target and build; there is no "mark incomplete" route.
 - **Excluding** a member (`stardag tasks exclude`) gives up on it and its downstream within
   one plan; an excluded root fails the build.
+- **A completed task reference** registers as an instance of the task it names, flagged
+  `is_reference` (on instance, task and plan-graph reads). It is never scheduled; the frontier
+  lists one whose task is not COMPLETED under `blocked` (`reason: reference_incomplete`). A
+  task row it created is `identity_provisional` until a real class registers the task, and only
+  while provisional does the reference's own check complete it (or always, for a build created
+  with `allow_reference_completion`). Server 0.11+.
 
 ## Registry API
 
@@ -69,6 +75,7 @@ Registry routes live under **`/api/v2`**; auth, UI, workspace and target-root ro
 | `/api/v1/auth/exchange`                                       | POST           | OIDC token exchange                                                  |
 
 Refusals carry a code (`instance_conflict`, `plan_superseded`, `reserved_settings_key`,
+`reference_item_invalid`, `reference_not_runnable`,
 `concurrency_limit_reached`, `execution_spawned`, `rate_limited`, ...). A v2 SDK against a
 v1 server fails on its first call with a 404 (`NotFoundError`): the routes do not exist there.
 
@@ -177,7 +184,8 @@ stardag build mypkg.dags:Train --param epochs=5      # a task class, constructed
 stardag build mypkg.dags:root --settings K=V         # build settings (repeatable)
 stardag build mypkg.dags:root --app mypkg.app:app --reactive   # build_trigger on a deployed app
 stardag build mypkg.dags:root --resume <build-id>    # resume (stored settings reused)
-stardag build mypkg.dags:root --dry-run              # print the plan; write nothing
+stardag build mypkg.dags:root --dry-run              # print the plan; write nothing (lists incomplete
+                                                     # external tasks and references as failing)
 ```
 
 ### Builds
@@ -227,10 +235,10 @@ stardag executions list --build <build-id> [--include-ended] [--not-in-current-p
 stardag executions list --task <task-id>
 stardag tasks list [--status running]                 # Claim column names the holding build
 stardag tasks list --tag best --namespace ml -s baseline    # discovery filters (all must hold)
-stardag tasks show <task-id> [--events N]             # status, claim holder, tags, instances, executions
+stardag tasks show <task-id> [--events N]             # status, claim holder, tags, instances (references marked), executions
 stardag tasks annotate <task-id> --tag best -d "Tuned baseline"   # adds a tag; --set-tags replaces; never re-keys
 stardag tasks check <task-id> --module mypkg.tasks    # run complete() locally; writes nothing
-stardag tasks ref <task-id> [--instance <id>]         # print a pinned MyTask.ref(...) line
+stardag tasks ref <task-id> [--instance <id>]         # print a pinned MyTask.ref(...) line (skips reference instances)
 stardag tasks ref <task-id> --write [--store DIR]     # copy into the committed task store
 stardag tasks retry <task-id> [--build <build-id>]    # FAILED -> PENDING (refused on COMPLETED)
 stardag tasks cancel <task-id> [--build <build-id>]   # release one claim; stops nothing
@@ -334,7 +342,8 @@ default target root on a Modal volume, and a local SDK registry + profile named 
 ### Config Sources (Priority Order)
 
 1. **Environment variables** (`STARDAG_*`)
-2. **Project config** (`.stardag/config.toml` in cwd or parents)
+2. **Project config** (`.stardag/config.toml` in cwd or parents; never one directly in a home
+   directory — `HOME` or the account's `pwd` home — which is the user config, not a project's)
 3. **User config** (`~/.stardag/config.toml`)
 4. **Defaults**
 
