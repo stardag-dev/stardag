@@ -6,6 +6,171 @@ For changes to the Registry API, UI, and other components, see [CHANGELOG.md](CH
 
 ---
 
+## v0.32.0 — Completed task references and external tasks
+
+Released 2026-12-22 together with the registry server `server-v0.11.0`.
+Registering a completed task reference needs that server; everything else
+works against an older one. Upgrade the registry first if you will use
+references.
+
+### Upgrading
+
+- **No code changes.** Nothing is renamed or removed. `sd.AliasTask` stays
+  deprecated; its deprecation now points at completed task references for
+  a referenced class that is gone.
+- **Server first, if you use references.** A build holding a completed task
+  reference fails against a registry older than `server-v0.11.0` with
+  `sd.ReferencesUnsupportedError`, before anything runs; so does a build
+  created with `allow_reference_completion=True`. Builds without references
+  send nothing new and work against an older registry as before. External
+  tasks register like any task and need nothing new.
+- **Self-hosted deployments** upgrade with `stardag self-host upgrade`,
+  which now defaults to `0.11.0`. The migration adds three boolean columns
+  (catalog-only). Finish the rollout before any build registers a
+  reference, and do not roll the image back once one has.
+- **A `.stardag/config.toml` directly in a home directory is never a project
+  config.** See [Configuration](#configuration) below: a deployment that
+  overrides `HOME` and keeps its project config in the service user's own
+  home must move it.
+
+### Completed task references: depending on a task whose class is gone
+
+`MyTask.ref(...)` and the committed task store rebuild the real task, so
+they need its class. When that class is gone, or was changed so it no longer
+validates the stored body, but its outputs are still there, subclass
+`sd.CompletedTaskReferenceABC`:
+
+```python
+from stardag.target.serialize import get_serializer
+
+
+class ScoresOutput(sd.CompletedTaskReferenceABC, sd.LoadableTask[list[int]]):
+    """The output of the removed ``Scores`` task, by URI."""
+
+    uri: str
+
+    def complete(self) -> bool:
+        return sd.get_file_target(self.uri).exists()
+
+    def load(self) -> list[int]:
+        return get_serializer(list[int]).load(sd.get_file_target(self.uri))
+
+
+scores = ScoresOutput(task_id=OLD_ID, uri=OLD_URI)
+report = Report(scores=scores)  # same id as with the removed task
+sd.build(report)
+```
+
+- **Same downstream ids.** Its id is `task_id`, and a parent hashes it as it
+  hashed the real task. `description` and any field you add are kept in the
+  instance body and change no id.
+- **Never run.** It has no upstreams, and `run()` raises
+  `sd.TaskNotRunnableError`. A build checks every reference its discovery
+  reaches before registering or running anything, and fails with
+  `sd.ReferenceIncompleteError`, naming each incomplete one. Discovery stops
+  at a complete task, so a reference behind one is not checked (the build
+  does not need it); `register_all=True` walks through complete tasks. As a
+  build root it is only checked.
+- **Static only.** Declare it in a `requires()` or pass it as a root. A
+  `run()` that yields one fails with `sd.ReferenceYieldedError` (also a
+  `TypeError`). One reached through the closure of a yielded task is refused
+  too, unless the same reference is a registered member of the build's
+  static plan; a Modal worker or a process-pool subprocess does not know the
+  static plan and refuses every such reference. For a dynamic dependency,
+  yield `MyTask.ref(...)` or an external task.
+- **One construction per task id.** A reference and the real task, or two
+  references to one id, in one build raise `sd.InstanceConflictError`.
+- **An ordinary task class**, rehydrated by workers from its body, with no
+  pickled types (unlike `AliasTask`). Also subclass `sd.LoadableTask[T]` to
+  make it fit `sd.TaskLoads[T]`.
+
+**A reference never overrules a real class.** The registry accepts the
+reference's own check as the task's completion only while no real task
+class has registered that task in this registry (it was built elsewhere,
+or never registered here). If one has, and the registry does not hold the task
+completed (it was invalidated, say), the build fails right after
+registration, before any work, with `sd.ReferenceBlockedError`. Build the
+real task, or pass `allow_reference_completion=True` to accept the
+reference's check for that build. The flag is on `sd.build` / `build_aio`,
+the sequential builds, `sd.register`, the Prefect builds and
+`StardagApp.build_trigger`. A resumed build keeps the value it was created
+with; passing `True` for a build created without it raises `ValueError`.
+
+`sd.register` refuses a reference among its tasks (a reference has no handle
+to return); register the tasks that depend on it. A `TaskRef` pinned to an
+instance a reference registered is refused at hydration, and unpinned
+instance choices (`from_registry`, unpinned `Task.ref`, `stardag tasks ref`,
+`stardag tasks check`) skip such instances. `stardag tasks show` marks them.
+
+### External tasks: assets Stardag never builds
+
+`sd.CompletedExternalTaskABC` makes an asset another system produces (a
+table, files a vendor delivers) an ordinary task whose parameters identify
+it and give its id:
+
+```python
+class ClosingPrice(sd.CompletedExternalTaskABC, sd.LoadableTask[float]):
+    day: str
+
+    def _complete(self) -> bool:
+        return price_exists(self.day)
+
+    def load(self) -> float:
+        return read_price(self.day)
+```
+
+It is never run (`sd.TaskNotRunnableError`). Its `complete()` is final and
+raises `sd.ExternalTaskIncompleteError` when the asset is missing, so a
+build fails at discovery, before anything depending on it runs; one yielded
+from a `run()` fails the yielding task. A class whose `complete()` is not
+the ABC's (overridden, or another task class listed first) is refused at
+construction. `stardag tasks check` reports a missing one as not complete,
+and `stardag build --dry-run` lists incomplete external tasks and references
+as failing the build.
+
+### Configuration
+
+- **A `.stardag/config.toml` directly in a home directory is never taken
+  for a project config.** With `HOME` overridden, the real home's
+  `~/.stardag/config.toml` used to be found as a _project_ config from any
+  working directory below it, profile and registry included. The home
+  directory is now recognised from the account database (`pwd`) as well as
+  from `HOME` (POSIX; on Windows only `Path.home()`). A deployment that
+  overrides `HOME` and keeps a project config in the service user's own
+  home no longer finds it: move it to a subdirectory, or point `HOME` at
+  that directory so it is read as the user config.
+- **The fallback default target root follows the current home directory**,
+  resolved when config loads rather than once at import, via the new
+  `stardag.config.paths.get_default_target_root()`.
+
+### Testing
+
+- `stardag.testing.hermetic_stardag_config(root)` runs the enclosed code
+  offline and isolated from the developer's stardag config: `STARDAG_*`
+  unset, `HOME` on an empty directory under `root`, an offline config with
+  a local target root, and the registry provider reset. Use it in an
+  autouse fixture so no test reaches the registry a default profile names.
+  It overrides providers in this process only: run subprocesses with
+  `STARDAG_NO_REGISTRY=1`, and `chdir` to a temp directory before a test
+  reloads config, since a reload still reads a genuine project config.
+- `stardag.testing.no_http_requests()` makes every httpx (and aiohttp)
+  request raise: a tripwire for code meant to stay offline.
+- `InMemoryRegistry` follows the registry's reference rules, including the
+  frontier's `blocked` list.
+
+### New public API
+
+- `sd.CompletedTaskReferenceABC`, `sd.CompletedExternalTaskABC`.
+- `allow_reference_completion=` on the build entry points listed above.
+- Exceptions: `sd.TaskNotRunnableError`, `sd.ReferenceIncompleteError`,
+  `sd.ReferenceBlockedError`, `sd.ReferenceYieldedError`,
+  `sd.ExternalTaskIncompleteError`, `sd.ReferencesUnsupportedError`.
+- `stardag.testing.hermetic_stardag_config`,
+  `stardag.testing.no_http_requests`.
+- `stardag.config.paths.get_default_target_root()`.
+
+---
+
 ## v0.31.0 — Large yields register, S3 discovery is faster
 
 Released 2026-11-28 together with the registry server `server-v0.10.0`. The

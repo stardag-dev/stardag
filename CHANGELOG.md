@@ -4,17 +4,29 @@ All notable changes to the Stardag project (SDK, Registry API, and UI).
 
 For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
-## [Unreleased]
+## [0.32.0] — 2026-12-22
+
+SDK `0.32.0` and server `server-v0.11.0`: completed task references and
+external tasks. A task whose class is gone can still be depended on by its
+id, with unchanged downstream ids, through `sd.CompletedTaskReferenceABC`;
+an asset another system produces becomes an ordinary task through
+`sd.CompletedExternalTaskABC`. Registering a reference needs
+`server-v0.11.0`: an older registry refuses it and the build fails with
+`sd.ReferencesUnsupportedError`. Builds without references send nothing new
+and keep working against an older registry. Migration: three boolean
+columns, catalog-only; deploy the server before any build registers a
+reference. Test suites are isolated from the developer's stardag config. See
+[RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ### SDK
 
 - **New: `sd.CompletedTaskReferenceABC`, completed task references**
   (STA-191). Depend on a task that was built (here or elsewhere) by its task
   id, with unchanged downstream ids, when the class that produced it is gone
-  or no longer validates its stored body. `MyTask.ref(...)` rebuilds the real task and
-  so needs its class; a completed task reference does not. A subclass
-  implements `complete()` (or `complete_aio()`), and optionally `load()` by
-  also subclassing `sd.LoadableTask[T]`, which makes it fit
+  or no longer validates its stored body. `MyTask.ref(...)` rebuilds the
+  real task and so needs its class; a completed task reference does not. A
+  subclass implements `complete()` (or `complete_aio()`), and optionally
+  `load()` by also subclassing `sd.LoadableTask[T]`, which makes it fit
   `sd.TaskLoads[T]`. Its id is `task_id`; every other field (`description`,
   and any the subclass adds) is kept in the instance body only. It is an
   ordinary task class, so workers rehydrate it from its body; no pickled
@@ -33,11 +45,13 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   `stardag build --dry-run` lists incomplete external tasks and references
   as failing the build.
 - A reference is never run. Every build path treats it as a leaf and
-  checks it before registering or running anything; an incomplete one fails
-  the build up front with `sd.ReferenceIncompleteError`, naming each
-  incomplete reference. `run()` raises `sd.TaskNotRunnableError`. A
-  reference given as a build root is only checked, never registered as a
-  root; a build of complete references only has nothing to do. An
+  checks each one its discovery reaches before registering or running
+  anything (discovery stops at a complete task, unless `register_all=True`);
+  an incomplete one fails the build up front with
+  `sd.ReferenceIncompleteError`, naming each incomplete reference. `run()`
+  raises `sd.TaskNotRunnableError`. A reference given as a build root is
+  only checked, never registered as a root; a build of complete references
+  only has nothing to do. An
   incomplete reference root is a discovery failure: with
   `raise_on_failure=False` or `fail_mode=CONTINUE` the resident and
   sequential builds return a `FAILURE` summary, with no build created.
@@ -166,21 +180,25 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
 - **`scripts/run-migrations.sh` runs its task with the API service's own
   network configuration** instead of looking up a private subnet, so it
   follows the API wherever it runs.
+- Dependency updates: `aws-cdk-lib` 2.278 with the `aws-cdk` CLI 2.1149,
+  and `cross-spawn` 7.1.2 in the lockfile (#585).
 
 ### Server
 
 - **New: completed task references** (STA-191). A registration item may
   carry `is_reference: true`: an already built task referenced by its
   `task_id` from a class other than its own (the task was built, but its
-  class is gone or no longer validates its stored body). It registers as an instance
-  of the referenced completion, so downstream task ids are unchanged, and:
+  class is gone or no longer validates its stored body). It registers as an
+  instance of the referenced completion, so downstream task ids are
+  unchanged, and:
 
   - it must be observed complete with `declared_upstreams: []` (400
     `reference_item_invalid`), and lands expanded with no edges;
   - it never takes part in the task identity comparison, so it never gets
     `409 task_identity_conflict`. A task row it creates (the task was
-    built but never registered in this environment) is `identity_provisional` with the reference's
-    identity, until the first real registration overwrites it;
+    built but never registered in this environment) is
+    `identity_provisional` with the reference's identity, until the first
+    real registration overwrites it;
   - its observation completes the task only while the identity is
     provisional: on a task its own class has registered it is a no-op, so a
     reference never overrules that class (an invalidation stands). A build
@@ -208,11 +226,24 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   misread reference rows. Rolling the image back is unsafe while any exist.
   Task reads list a task's references after its real instances.
 
+- Dependency updates in the image: fastapi 0.168, starlette 1.11, httpx
+  0.29, pydantic 2.14.4 and gunicorn 27 (#583).
+
 ### UI
 
 - A `reference` badge on plan members and on instance details for a
   completed task reference, and a "registered by reference" note on a task
   whose identity is still provisional.
+- **`@xyflow/react` 13.** The DAG graph passes the theme through the
+  renamed `forceColorMode` prop, and keeps its fit-view margin: React Flow
+  13 reads a numeric padding as pixels, so the old `0.2` would have left no
+  margin; it is now `8.33%` per side, what `0.2` used to give (#586).
+- Dependency updates (#586): the minor/patch group, jsdom 31 and
+  `@testing-library/jest-dom` 8 (dev-only), and the open lockfile
+  advisories resolved, `postcss-selector-parser` 6.1 through an override
+  scoped to `@tailwindcss/typography`. jsdom 31 needs Node 22.22.2 or newer
+  to run the UI tests locally (dev-only); CI and the image build use a
+  floating Node 22, which satisfies it.
 
 ## [0.31.0] — 2026-11-28
 
