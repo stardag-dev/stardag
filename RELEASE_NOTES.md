@@ -65,10 +65,12 @@ sd.build(report)
   hashed the real task. `description` and any field you add are kept in the
   instance body and change no id.
 - **Never run.** It has no upstreams, and `run()` raises
-  `sd.TaskNotRunnableError`. Every build checks every reference before
-  registering or running anything, and fails with
-  `sd.ReferenceIncompleteError`, naming each incomplete one. As a build root
-  it is only checked.
+  `sd.TaskNotRunnableError`. A build checks every reference its discovery
+  reaches before registering or running anything, and fails with
+  `sd.ReferenceIncompleteError`, naming each incomplete one. Discovery stops
+  at a complete task, so a reference behind one is not checked (the build
+  does not need it); `register_all=True` walks through complete tasks. As a
+  build root it is only checked.
 - **Static only.** Declare it in a `requires()` or pass it as a root. A
   `run()` that yields one fails with `sd.ReferenceYieldedError` (also a
   `TypeError`). One reached through the closure of a yielded task is refused
@@ -148,6 +150,9 @@ as failing the build.
   unset, `HOME` on an empty directory under `root`, an offline config with
   a local target root, and the registry provider reset. Use it in an
   autouse fixture so no test reaches the registry a default profile names.
+  It overrides providers in this process only: run subprocesses with
+  `STARDAG_NO_REGISTRY=1`, and `chdir` to a temp directory before a test
+  reloads config, since a reload still reads a genuine project config.
 - `stardag.testing.no_http_requests()` makes every httpx (and aiohttp)
   request raise: a tripwire for code meant to stay offline.
 - `InMemoryRegistry` follows the registry's reference rules, including the
