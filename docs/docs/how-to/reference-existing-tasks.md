@@ -387,21 +387,13 @@ sd.build(report)
 assert report.load() == 2032
 ```
 
-### One task, several constructions
+### One construction per task id
 
-A reference and the real task with the same id are two claims about the
-same output, and so are two references to one id. A build plans one
-construction per task id:
-
-- **Discovered together** (the static walk at build start), the real task
-  is planned over a reference, and between two references the one with
-  the lowest instance hash. Only the planned one's `complete()` is checked.
-  Two references to one id that disagree on `complete()` are a mistake in
-  the code that built them, and nothing detects it.
-- **Once planned, it stays.** A construction yielded later, by a dynamic
-  `requires()`, never replaces the planned one, whatever its kind, and is
-  not an error. When the two differ in kind (a reference and the real
-  task), the build logs a warning once, naming both classes and the id.
+A build holds one construction per task id, so a reference and the real
+task it names, or two references to one id, in one build fail it with
+`sd.InstanceConflictError`: use the reference when the class is gone, and
+the real task (or `MyTask.ref(...)`) otherwise. Different builds may use
+different constructions.
 
 ### In the registry
 

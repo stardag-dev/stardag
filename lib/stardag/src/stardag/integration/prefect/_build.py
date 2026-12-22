@@ -47,7 +47,6 @@ from stardag.build._base import (
     ExecutorDetails,
     in_process_executor_details,
 )
-from stardag._core.instance import SeenInstances
 from stardag.build._registration import (
     DEFAULT_MAX_CONCURRENT_DISCOVER,
     drop_reference_roots_aio,
@@ -116,16 +115,6 @@ class _PrefectTaskRunWrapper:
         self.before_run_callback = before_run_callback
         self.on_complete_callback = on_complete_callback
         self.fail_mode = fail_mode
-        # The build's one construction per task id (set from the static
-        # walk): the Prefect graph and every yield walk use it, so a
-        # reference and the real task with its id are one node.
-        self.seen = SeenInstances()
-
-    def chosen(self, task: BaseTask) -> BaseTask:
-        """The construction ``task``'s id is planned with: the first settled
-        one (see :class:`~stardag._core.instance.SeenInstances`)."""
-        self.seen.observe(task)
-        return self.seen.chosen(task.id)
 
     async def _execute_locally(
         self, task: BaseTask
@@ -251,11 +240,9 @@ class _PrefectTaskRunWrapper:
         walk = await walk_aio(
             deps,
             registry=self.session.registry,
-            seen=self.seen,
             max_concurrent_discover=DEFAULT_MAX_CONCURRENT_DISCOVER,
         )
-        # ``walk.roots``: the yielded tasks with any reference hydrated, as
-        # the constructions the build planned.
+        # ``walk.roots``: the yielded tasks with any reference hydrated.
         await self.session.send_yield(
             task, execution_id, yield_batches(walk, walk.roots, suspend=True)
         )
@@ -356,8 +343,6 @@ async def build_aio(
         on_complete_callback=on_complete_callback,
         fail_mode=fail_mode,
     )
-    run_wrapper.seen = walk.seen
-    task_list = walk.roots
 
     task_id_to_future: dict[UUID, PrefectConcurrentFuture | None] = {}
     task_id_to_dynamic_future: dict[UUID, PrefectConcurrentFuture] = {}
@@ -501,9 +486,6 @@ async def _build_dag_recursive(
     # its hydrated task, read from the build's registry.
     registry = run_wrapper.session.registry
     task = await resolve_refs_aio(task, registry)
-    # One node per task id: the construction the build planned (the real
-    # task over a completed task reference).
-    task = run_wrapper.chosen(task)
 
     # Cycle detection
     if task.id in visited:

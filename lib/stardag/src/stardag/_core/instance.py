@@ -33,7 +33,6 @@ import datetime
 import decimal
 import enum
 import json
-import logging
 import math
 import pathlib
 import types
@@ -48,8 +47,6 @@ from pydantic import BaseModel, ValidationError
 from stardag._core.task_id import canonical_body_json
 from stardag.base_model import _UNSET, CONTEXT_MODE_KEY, StardagField
 from stardag.exceptions import InstanceConflictError, UnstableSerializationError
-
-logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from stardag._core.base_task import BaseTask
@@ -614,73 +611,28 @@ class SeenInstances:
     :class:`~stardag.exceptions.InstanceConflictError` naming the fields that
     differ between the two bodies and, when given, both construction paths.
 
-    A completed task reference (``sd.CompletedTaskReferenceABC``) never
-    conflicts: a reference and the real task with its id (or two references
-    to one id) are claims about the same output. The one construction a
-    task id is planned with, :meth:`chosen`, is decided by when each is
-    seen:
-
-    - **Within one walk** (before :meth:`settle`): the real task when one is
-      seen, else the reference with the lowest instance hash -- a choice
-      independent of the order concurrent branches are reached in.
-    - **Once settled** (the walk that saw it has ended, and may have been
-      registered): the choice never changes. A later construction, such as
-      one a dynamic ``requires()`` yields, never replaces it, whatever its
-      kind, and is not an error; when it differs in kind (a reference
-      against a real task) a warning naming both classes is logged once
-      per task id. First-settled-wins is the one rule every engine can
-      apply; if the two disagree about the output, the code that built
-      them is wrong.
-
-    Only the chosen construction's completeness is checked: two references
-    to one id that disagree on ``complete()`` go undetected.
+    A completed task reference (``sd.CompletedTaskReferenceABC``) is no
+    exception: a reference and the real task with its id, or two references
+    to one id, in one build conflict like any two constructions.
     """
 
     def __init__(self) -> None:
-        self._chosen: dict[UUID, tuple["BaseTask", str | None]] = {}
-        self._settled: set[UUID] = set()
-        self._warned: set[UUID] = set()
+        self._first: dict[UUID, tuple["BaseTask", str | None]] = {}
 
     def __len__(self) -> int:
-        return len(self._chosen)
+        return len(self._first)
 
     def __contains__(self, task_id: object) -> bool:
-        return task_id in self._chosen
+        return task_id in self._first
 
     def path_of(self, task_id: UUID) -> str | None:
-        """The construction path recorded for ``task_id``'s chosen
+        """The construction path recorded for ``task_id``'s first
         construction, if it was observed with one."""
-        seen = self._chosen.get(task_id)
+        seen = self._first.get(task_id)
         return None if seen is None else seen[1]
 
-    def chosen(self, task_id: UUID) -> "BaseTask":
-        """The construction ``task_id`` is planned with (see the class
-        docstring). ``KeyError`` for a task id never observed."""
-        return self._chosen[task_id][0]
-
-    def settle(self) -> None:
-        """Fix the choice of every task id observed so far."""
-        self._settled.update(self._chosen)
-
-    def _warn_kind_mismatch(self, settled: "BaseTask", later: "BaseTask") -> None:
-        from stardag._core.completed_reference import is_reference
-
-        if is_reference(settled) == is_reference(later) or later.id in self._warned:
-            return
-        self._warned.add(later.id)
-        logger.warning(
-            f"Task {later.id} is already planned as {_class_label(settled)}"
-            f"{' (a completed task reference)' if is_reference(settled) else ''}; "
-            f"a later construction as {_class_label(later)}"
-            f"{' (a completed task reference)' if is_reference(later) else ''} "
-            "does not replace it, and the planned one stands. A reference and "
-            "the real task are two claims about one output."
-        )
-
     def observe(self, task: "BaseTask", path: str | None = None) -> bool:
-        """Record ``task``; return True when it becomes the chosen
-        construction of its task id (the first time the id is seen, or a
-        real task replacing a reference).
+        """Record ``task``; return True the first time its task id is seen.
 
         Args:
             task: The task object reached by the walk.
@@ -689,32 +641,16 @@ class SeenInstances:
 
         Raises:
             InstanceConflictError: ``task`` has the task id of an earlier
-                construction and a different instance hash, and neither is
-                a completed task reference.
+                construction and a different instance hash.
         """
         from stardag._core.completed_reference import is_reference
 
-        seen = self._chosen.get(task.id)
+        seen = self._first.get(task.id)
         if seen is None:
-            self._chosen[task.id] = (task, path)
+            self._first[task.id] = (task, path)
             return True
         first, first_path = seen
         if first is task or first.instance_hash == task.instance_hash:
-            return False
-        if is_reference(first) or is_reference(task):
-            if task.id in self._settled:
-                self._warn_kind_mismatch(first, task)
-                return False
-            if not is_reference(first):
-                return False
-            # A real task displaces a reference; between two references the
-            # choice is by instance hash, so it does not depend on the order
-            # concurrent branches of a walk are reached in.
-            if not is_reference(task) or str(task.instance_hash) < str(
-                first.instance_hash
-            ):
-                self._chosen[task.id] = (task, path)
-                return True
             return False
         fields = tuple(body_diff(first.instance_body(), task.instance_body()))
         paths_note = ""
@@ -722,17 +658,38 @@ class SeenInstances:
             paths_note = (
                 f" First reached via {first_path or '?'}; then via {path or '?'}."
             )
+        if is_reference(first) or is_reference(task):
+            message = (
+                f"Task {task.id} is constructed twice in one build: as "
+                f"{_construction_label(first)} and as "
+                f"{_construction_label(task)}. A completed task reference "
+                "(CompletedTaskReferenceABC) and another construction of the "
+                "same task id cannot be in one build. Use one or the other: "
+                "the reference when the task's class is gone, otherwise the "
+                f"real task (or Task.ref(...)).{paths_note}"
+            )
+        else:
+            message = (
+                f"Task {_class_label(task)} {task.id} is constructed twice in "
+                f"one build with different parameters ({', '.join(fields)}). A "
+                "build plans one instance per task id: the two constructions "
+                "ask for one completion in two ways. Pass the same values of "
+                "these (non-significant) fields to every construction, or make "
+                f"a field that should separate them significant.{paths_note}"
+            )
         raise InstanceConflictError(
-            f"Task {_class_label(task)} {task.id} is constructed twice in one "
-            f"build with different parameters ({', '.join(fields)}). A build "
-            "plans one instance per task id: the two constructions ask for one "
-            "completion in two ways. Pass the same values of these "
-            "(non-significant) fields to every construction, or make a field "
-            f"that should separate them significant.{paths_note}",
+            message,
             task_id=str(task.id),
             fields=fields,
             paths=(first_path, path),
         )
+
+
+def _construction_label(task: "BaseTask") -> str:
+    from stardag._core.completed_reference import is_reference
+
+    label = _class_label(task)
+    return f"{label} (a completed task reference)" if is_reference(task) else label
 
 
 def body_diff(a: Any, b: Any, prefix: str = "") -> list[str]:

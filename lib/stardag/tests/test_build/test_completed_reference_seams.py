@@ -1,6 +1,6 @@
-"""Completed task references at the seams: a construction yielded after
-the plan settled, the registry's acceptance of a reference beside the real
-task, the in-memory registry's frontier and claim order, settings around the
+"""Completed task references at the seams: a construction of the other kind
+yielded for a planned task id, the in-memory registry's frontier and claim
+order, settings around the
 root check, resumes and the build flag, and a ``TaskRef`` pinned to a
 reference's instance. In-memory registry or none; no Modal."""
 
@@ -16,7 +16,6 @@ from uuid import uuid4
 import pytest
 
 import stardag as sd
-from stardag._core.instance import SeenInstances
 from stardag.build import BuildExitStatus
 from stardag.build._base import references_only_summary
 from stardag.build._registration import (
@@ -88,71 +87,35 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-class TestFirstSettledWins:
-    def test_a_later_construction_of_another_kind_warns_once_and_does_not_replace(
-        self, caplog: pytest.LogCaptureFixture
-    ):
-        ROWS["k"] = 1
-        real = Produced(value=1)
-        ref = Row(task_id=real.id, key="k")
-        seen = SeenInstances()
-        assert seen.observe(ref)
-        seen.settle()
-        with caplog.at_level(logging.WARNING):
-            assert not seen.observe(real)
-            assert not seen.observe(real)
-        assert seen.chosen(real.id) is ref
-        warnings = [r for r in caplog.records if str(real.id) in r.getMessage()]
-        assert len(warnings) == 1
-        message = warnings[0].getMessage()
-        assert "Row" in message and "Produced" in message
-
-    def test_the_same_kind_settled_later_is_silent(
-        self, caplog: pytest.LogCaptureFixture
-    ):
-        task_id = uuid4()
-        a, b = Row(task_id=task_id, key="a"), Row(task_id=task_id, key="b")
-        seen = SeenInstances()
-        seen.observe(a)
-        seen.settle()
-        with caplog.at_level(logging.WARNING):
-            assert not seen.observe(b)
-        assert seen.chosen(task_id) is a
-        assert not [r for r in caplog.records if str(task_id) in r.getMessage()]
+class TestYieldedOtherKind:
+    """A yielded construction of a task id the plan already holds under the
+    other kind (reference vs real) fails the yielding task, as a real-vs-
+    real conflict does: in the resident engines from the build's own walk,
+    and from the registry's 409 for a yield walked afresh (a worker, a
+    discovery job)."""
 
     @pytest.mark.parametrize("engine_name", ["build", "build_sequential"])
-    def test_a_yielded_real_task_keeps_the_planned_reference(
-        self,
-        engine_name: str,
-        default_in_memory_fs_target: Target,
-        caplog: pytest.LogCaptureFixture,
+    def test_a_yielded_real_task_beside_a_planned_reference_fails(
+        self, engine_name: str, default_in_memory_fs_target: Target
     ):
-        """The plan holds the reference (statically); the real task is
-        yielded later: the reference stands, with a warning, no error."""
         real = Produced(value=3)
         real.target().save(3)
         ref = ProducedReference(task_id=real.id, uri=real.target().uri)
         root = Pair(static=ref, dynamic=Produced(value=3))
-        registry = InMemoryRegistry()
         engine = getattr(sd, engine_name)
-        with caplog.at_level(logging.WARNING):
-            summary = engine(root, registry=registry)
-        assert summary.status == BuildExitStatus.SUCCESS
-        assert root.load() == 6
+        with pytest.raises(BaseException) as excinfo:
+            engine(root, registry=InMemoryRegistry())
+        error = excinfo.value
+        while not isinstance(error, sd.InstanceConflictError) and getattr(
+            error, "exceptions", None
+        ):
+            error = error.exceptions[0]  # type: ignore[attr-defined]
+        assert isinstance(error, sd.InstanceConflictError), repr(excinfo.value)
+        assert "completed task reference" in str(error)
         assert "Produced(3)" not in RAN
-        assert any(
-            str(real.id) in r.getMessage() and "does not replace" in r.getMessage()
-            for r in caplog.records
-        )
-
-
-class TestRegistryAcceptsBothKinds:
-    """A yield walked with a fresh ``SeenInstances`` (a worker, a discovery
-    job) may send the other kind of construction for a task the plan holds:
-    accepted, never a 409 ``instance_conflict``, and the member stands."""
 
     @pytest.mark.parametrize("plan_holds", ["reference", "real"])
-    async def test_a_yielded_other_kind_is_accepted(
+    async def test_the_registry_refuses_the_other_kind(
         self, plan_holds: str, default_in_memory_fs_target: Target
     ):
         ROWS["k"] = 1
@@ -182,11 +145,9 @@ class TestRegistryAcceptsBothKinds:
             task, declared_upstreams=[], observed_complete=False, observed_at=_now()
         )
         await register_members_aio(registry, plan_id, [item(held)])
-        member = registry.members[plan_id][str(real.id)]
-        await register_members_aio(registry, plan_id, [item(later)])
-        assert registry.members[plan_id][str(real.id)].instance_id == (
-            member.instance_id
-        )
+        with pytest.raises(APIError) as excinfo:
+            await register_members_aio(registry, plan_id, [item(later)])
+        assert excinfo.value.code == "instance_conflict"
 
 
 class TestInMemoryRegistryOrder:

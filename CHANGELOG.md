@@ -46,12 +46,10 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   without it raises `ValueError`.
 - `sd.register` refuses a completed task reference among its tasks, so its
   result stays one handle per given task.
-- A build plans one construction per task id: a reference and the real task
-  it names (or two references to one id) no longer conflict. Discovered
-  together, the real task is planned when present, else one reference,
-  chosen by instance hash. Once planned, a construction yielded later never
-  replaces it, whatever its kind; a warning names both when they differ in
-  kind. The Prefect build follows the same choice.
+- A completed task reference and the real task it names, or two
+  references to one id, in one build fail it with `InstanceConflictError`,
+  like any two constructions of one task id; the message says to use one or
+  the other. Different builds may use different constructions.
 - A `TaskRef` pinned to a completed task reference's instance is refused at
   hydration: a `TaskRef` names the real class.
 - The reactive tick reads the frontier's new `blocked` list (empty from an

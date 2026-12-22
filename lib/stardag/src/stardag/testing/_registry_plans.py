@@ -237,11 +237,6 @@ class PlansMixin(TransitionsMixin):
             return True
         if member.instance_id != instance.id:
             other = self.instances[member.instance_id]
-            if other.is_reference or instance.is_reference:
-                # A reference and the real task (or two references) are two
-                # claims about one output: the member the plan holds stands,
-                # and an edge to the other instance gates on the task.
-                return False
             fields = sorted(
                 k
                 for k in other.body.keys() | instance.body.keys()

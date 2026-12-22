@@ -330,75 +330,64 @@ def test_a_task_built_but_never_registered_here_and_a_later_real_registration(
     assert (row.task_name, row.identity_provisional) == ("Produced", False)
 
 
-class TestOneInstancePerTaskId:
-    """A plan holds one instance per task id: a reference and the real task
-    it names (or two references to one id) are planned as one, the real
-    task winning, and every downstream declares the instance sent."""
+class TestOneConstructionPerTaskId:
+    """A reference and the real task it names, or two references to one id,
+    in one build conflict like any two constructions of one task id."""
+
+    @staticmethod
+    def _conflict(excinfo: pytest.ExceptionInfo[BaseException]):
+        error = excinfo.value
+        while not isinstance(error, sd.InstanceConflictError) and getattr(
+            error, "exceptions", None
+        ):
+            error = error.exceptions[0]  # type: ignore[attr-defined]
+        assert isinstance(error, sd.InstanceConflictError), repr(excinfo.value)
+        return error
 
     @pytest.mark.parametrize("real_first", [True, False])
-    async def test_the_real_task_wins_over_a_reference(
+    async def test_a_reference_and_the_real_task_conflict(
         self, real_first: bool, default_in_memory_fs_target: Target
     ):
         real = Produced(value=4)
         real.target().save(4)
         ref = ProducedReference(task_id=real.id, uri=real.target().uri)
-        via_ref, via_real = AddOne(upstream=ref), Sum(parts=[real])
-        roots = [via_real, via_ref] if real_first else [via_ref, via_real]
-        walk = await walk_aio(roots)
-        items = walk.items()
-        sent = [i for i in items if i.task_id == str(real.id)]
-        assert len(sent) == 1
-        assert sent[0].instance_hash == str(real.instance_hash)
-        assert not sent[0].is_reference
-        by_id = {i.task_id: i for i in items}
-        for downstream in (via_ref, via_real):
-            assert by_id[str(downstream.id)].declared_upstreams == [
-                str(real.instance_hash)
-            ]
+        roots = [Sum(parts=[real]), AddOne(upstream=ref)]
+        with pytest.raises(BaseException) as excinfo:
+            await walk_aio(roots if real_first else roots[::-1])
+        error = self._conflict(excinfo)
+        assert error.task_id == str(real.id)
+        message = str(error)
+        assert "CompletedTaskReferenceABC" in message
+        assert "ProducedReference (a completed task reference)" in message
+        assert "Produced" in message and "Task.ref" in message
 
-    async def test_an_incomplete_reference_displaced_by_the_real_task_is_fine(
-        self, default_in_memory_fs_target: Target
-    ):
-        real = Produced(value=5)
-        ref = ProducedReference(task_id=real.id, uri="in-memory://nowhere")
-        walk = await walk_aio([AddOne(upstream=ref), Sum(parts=[real])])
-        (chosen,) = [t for t in walk.order if t.id == real.id]
-        assert chosen is real
-        assert walk.complete[real.id] is False
-
-    async def test_two_references_to_one_id_are_one_instance(self):
+    async def test_two_different_references_to_one_id_conflict(self):
         ROWS["k"] = 1
         task_id = uuid4()
         a = Row(task_id=task_id, key="k")
         b = Row(task_id=task_id, key="k", description="other")
-        # Deterministic whichever is reached first: the lower instance hash.
-        winner = min(a, b, key=lambda t: str(t.instance_hash))
-        for roots in (
-            [Sum(parts=[a]), AddOne(upstream=b)],
-            [AddOne(upstream=b), Sum(parts=[a])],
-        ):
-            walk = await walk_aio(roots)
-            sent = [i for i in walk.items() if i.task_id == str(task_id)]
-            assert len(sent) == 1
-            assert sent[0].instance_hash == str(winner.instance_hash)
-            assert {
-                tuple(i.declared_upstreams or ())
-                for i in walk.items()
-                if i.task_id != str(task_id)
-            } == {(str(winner.instance_hash),)}
+        with pytest.raises(BaseException) as excinfo:
+            await walk_aio([Sum(parts=[a]), AddOne(upstream=b)])
+        assert "completed task reference" in str(self._conflict(excinfo))
+
+    async def test_the_same_reference_twice_is_fine(self):
+        ROWS["k"] = 1
+        ref = _row()
+        walk = await walk_aio([Sum(parts=[ref]), AddOne(upstream=ref)])
+        assert walk.complete[ref.id] is True
 
     @pytest.mark.parametrize("engine", ENGINES.values(), ids=ENGINES.keys())
-    def test_a_build_holding_both_registers_and_runs(
+    def test_a_build_holding_both_fails_before_anything_runs(
         self, engine, default_in_memory_fs_target: Target
     ):
         registry = InMemoryRegistry()
         real = Produced(value=6)
         ref = ProducedReference(task_id=real.id, uri=real.target().uri)
-        via_ref, via_real = AddOne(upstream=ref), Sum(parts=[real])
-        summary = engine([via_ref, via_real], registry)
-        assert summary.status == BuildExitStatus.SUCCESS
-        assert via_ref.load() == 7 and via_real.load() == 6
-        assert RAN.count("Produced(6)") == 1
+        with pytest.raises(BaseException) as excinfo:
+            engine([AddOne(upstream=ref), Sum(parts=[real])], registry)
+        self._conflict(excinfo)
+        assert RAN == []
+        assert registry.plans == {}
 
 
 class TestBlockedReference:
