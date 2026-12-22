@@ -9,8 +9,8 @@ from pydantic import AfterValidator, BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from stardag.config.paths import (
+    get_default_target_root,
     DEFAULT_API_TIMEOUT,
-    DEFAULT_TARGET_ROOT,
     DEFAULT_TARGET_ROOT_KEY,
 )
 
@@ -106,7 +106,9 @@ class TargetConfig(BaseModel):
             Paths starting with ~/ are automatically expanded to the user's home directory.
     """
 
-    roots: TargetRoots = {DEFAULT_TARGET_ROOT_KEY: DEFAULT_TARGET_ROOT}
+    roots: TargetRoots = Field(
+        default_factory=lambda: {DEFAULT_TARGET_ROOT_KEY: get_default_target_root()}
+    )
 
 
 # --- Canonical Registry Config ---

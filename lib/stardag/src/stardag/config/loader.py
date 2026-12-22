@@ -27,9 +27,9 @@ from stardag.config.models import (
 )
 from stardag.config.paths import (
     DEFAULT_API_TIMEOUT,
-    DEFAULT_TARGET_ROOT,
     DEFAULT_TARGET_ROOT_KEY,
     find_project_config,
+    get_default_target_root,
     get_access_token_cache_path,
     get_user_config_path,
 )
@@ -125,7 +125,7 @@ def load_config(
     if env_settings.no_registry:
         env_target_roots = _parse_target_roots_from_env()
         target_roots = env_target_roots or {
-            DEFAULT_TARGET_ROOT_KEY: DEFAULT_TARGET_ROOT
+            DEFAULT_TARGET_ROOT_KEY: get_default_target_root()
         }
         return StardagConfig(
             registry=None,
@@ -259,9 +259,9 @@ def load_config(
         if cached_roots:
             target_roots = cached_roots
         else:
-            target_roots = {DEFAULT_TARGET_ROOT_KEY: DEFAULT_TARGET_ROOT}
+            target_roots = {DEFAULT_TARGET_ROOT_KEY: get_default_target_root()}
     else:
-        target_roots = {DEFAULT_TARGET_ROOT_KEY: DEFAULT_TARGET_ROOT}
+        target_roots = {DEFAULT_TARGET_ROOT_KEY: get_default_target_root()}
 
     # 5. Load access token from cache (if we have profile info)
     # If token is expired, try to refresh it automatically

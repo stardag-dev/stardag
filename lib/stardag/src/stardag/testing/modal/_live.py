@@ -5,7 +5,11 @@ dicts, and run containers. They are gated centrally by
 :func:`live_modal_guard`, controlled via environment variables:
 
 - ``STARDAG_MODAL_LIVE_TESTS``:
-    - ``"auto"`` (default) — run if Modal credentials work, skip otherwise.
+    - ``"auto"`` (default) — run if ``STARDAG_MODAL_TEST_PROFILE`` or
+      ``STARDAG_MODAL_TEST_WORKSPACE`` is set and Modal credentials work,
+      skip otherwise. Without either variable nothing says which workspace
+      is intended, so a bare test run makes no Modal call at all rather than
+      reaching whatever the ambient Modal profile points at.
     - ``"1"`` / ``"true"`` — require: *fail* (instead of skip) when
       credentials are missing or the profile guard doesn't match. Use in CI
       jobs that are supposed to run the live tier, so misconfiguration
@@ -105,6 +109,17 @@ def _active_modal_profile() -> str | None:
         return None
 
 
+def _running_locally() -> bool:
+    """False inside a Modal container; True otherwise, including when the
+    answer cannot be determined (the conservative side: skip)."""
+    try:
+        import modal
+
+        return modal.is_local()
+    except Exception:
+        return True
+
+
 def live_modal_guard(volume_name: str = DEFAULT_TEST_VOLUME) -> None:
     """Module-level guard for live-Modal test modules.
 
@@ -129,6 +144,25 @@ def live_modal_guard(volume_name: str = DEFAULT_TEST_VOLUME) -> None:
     required = mode in _TRUE
 
     expected_profile = os.environ.get("STARDAG_MODAL_TEST_PROFILE")
+    expected_workspace_pin = os.environ.get("STARDAG_MODAL_TEST_WORKSPACE")
+    if (
+        not required
+        and not (expected_profile or expected_workspace_pin)
+        and _running_locally()
+    ):
+        # `auto` with nothing naming the intended workspace: a bare test run
+        # on a developer machine, whose ambient Modal profile can be any
+        # workspace at all. Skip before the credential check below, which
+        # would create a volume in it. Not inside a Modal container, which
+        # imports a live module to load its remote functions without the
+        # opt-in variables: the run that started it was already opted in.
+        pytest.skip(
+            "Live Modal tests skipped: set STARDAG_MODAL_TEST_PROFILE or "
+            "STARDAG_MODAL_TEST_WORKSPACE to run them (or "
+            "STARDAG_MODAL_LIVE_TESTS=1 to require them)",
+            allow_module_level=True,
+        )
+
     if expected_profile:
         active = _active_modal_profile()
         if active != expected_profile:

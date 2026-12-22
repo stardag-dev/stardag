@@ -4,22 +4,28 @@ from pathlib import Path
 
 import pytest
 
-from stardag.config import (
-    DEFAULT_TARGET_ROOT_KEY,
-    StardagConfig,
-    TargetConfig,
-    config_provider,
-)
+from stardag.config import StardagConfig
 from stardag.target import (
     InMemoryFileTarget,
     target_factory_provider,
 )
 from stardag.target._factory import TargetFactory
-from stardag.testing import target_roots_override, temp_env_vars
+from stardag.testing import (
+    hermetic_stardag_config,
+    live_modal_tier_requested,
+    target_roots_override,
+    temp_env_vars,
+)
 from stardag.utils.testing.simple_dag import (
     get_simple_dag,
     get_simple_dag_expected_root_output,
 )
+
+
+# Captured at import, before the autouse fixtures clear STARDAG_*: whether
+# this run asks for the live Modal tier decides if the hermetic config leaves
+# ~/.modal.toml reachable (live tests start subprocesses that need it).
+LIVE_MODAL_TIER_REQUESTED = live_modal_tier_requested()
 
 
 # Register custom markers
@@ -93,7 +99,7 @@ def cleared_stardag_env_vars() -> typing.Generator[None, None, None]:
 def hermetic_config(
     cleared_stardag_env_vars: None,
     tmp_path_factory: pytest.TempPathFactory,
-) -> typing.Generator[None, None, None]:
+) -> typing.Generator[StardagConfig, None, None]:
     """Isolate every test from the developer's ambient stardag configuration.
 
     Config is resolved not only from ``STARDAG_*`` env vars (which
@@ -103,25 +109,29 @@ def hermetic_config(
     would leak into unit tests — most visibly into tests that build
     ``task.target()`` without their own target-isolation fixture.
 
-    This overrides ``config_provider`` with a hermetic default — offline (no
-    registry) and a local temp target root — and rebuilds
-    ``target_factory_provider`` from it. Tests that set up their own factory
+    ``hermetic_stardag_config`` overrides ``config_provider`` with a hermetic
+    default — offline (no registry) and a local temp target root — rebuilds
+    ``target_factory_provider`` from it, resets ``registry_provider``, and
+    points ``Path.home()`` at an empty temp directory. Tests that set up their own factory
     (``default_in_memory_fs_target``) or roots (``default_local_target_tmp_path``)
     override on top and restore back to this hermetic baseline. Config-loader
     tests that call ``clear_config_cache()`` and load from their own
     monkeypatched sources are unaffected (the clear drops this override, and it
     is re-established for the next test).
     """
-    default_root = tmp_path_factory.mktemp("hermetic-target-root")
-    hermetic = StardagConfig(
-        registry=None,
-        target=TargetConfig(roots={DEFAULT_TARGET_ROOT_KEY: str(default_root)}),
-    )
-    with config_provider.override(hermetic):
-        # Build the factory inside the config override so it reads the hermetic
-        # roots, not a factory lazily built from ambient config earlier.
-        with target_factory_provider.override(TargetFactory()):
-            yield
+    with hermetic_stardag_config(
+        tmp_path_factory.mktemp("hermetic-config"),
+        live_modal_tier=LIVE_MODAL_TIER_REQUESTED,
+    ) as config:
+        yield config
+
+
+@pytest.fixture(scope="function", autouse=True)
+def no_http_requests() -> None:
+    """Overrides the HTTP tripwire of ``lib/stardag/conftest.py`` (meant for
+    the docstring examples) with a no-op: some tests here legitimately talk
+    HTTP to a local server (Prefect's ephemeral API). The registry guard
+    tests in ``test_hermetic_config.py`` set their own tripwire."""
 
 
 @pytest.fixture(scope="function", autouse=True)
