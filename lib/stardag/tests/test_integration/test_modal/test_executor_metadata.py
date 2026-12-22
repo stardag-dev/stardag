@@ -229,10 +229,12 @@ class TestDetachedHandleMetadata:
         and UI deep links break."""
         import types
 
+        import modal.config as modal_config
+
         from stardag.integration.modal import _metadata as metadata_module
 
         monkeypatch.setattr(
-            metadata_module.modal.config,
+            modal_config,
             "config",
             types.SimpleNamespace(
                 get=lambda k: {
@@ -248,7 +250,7 @@ class TestDetachedHandleMetadata:
             return types.SimpleNamespace(workspace_name="", username="andhus")
 
         monkeypatch.setattr(
-            metadata_module.modal.config,
+            modal_config,
             "_lookup_workspace",
             _fake_lookup,
             raising=False,
@@ -259,7 +261,7 @@ class TestDetachedHandleMetadata:
             return types.SimpleNamespace(workspace_name="my-org", username="u")
 
         monkeypatch.setattr(
-            metadata_module.modal.config,
+            modal_config,
             "_lookup_workspace",
             _fake_lookup_named,
             raising=False,
