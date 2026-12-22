@@ -59,6 +59,12 @@ def hermetic_stardag_config(root: Path) -> typing.Generator[StardagConfig, None,
     ``find_project_config`` additionally never takes a ``.stardag`` directory
     in a home directory -- the real one included -- for a project config.
 
+    A reload still reads a genuine project config (``.stardag/config.toml``
+    in the working directory or an ancestor that is not a home directory);
+    the baseline itself never loads config files. A test that reloads should
+    ``chdir`` to a temp directory, or call ``load_config(use_project_config=
+    False)``.
+
     Subprocesses inherit the environment (cleared ``STARDAG_*``, the isolated
     home) but none of the in-process providers: run them with
     ``STARDAG_NO_REGISTRY=1`` for an offline guarantee that does not depend on

@@ -42,18 +42,26 @@ def test_config_is_offline_by_default():
     assert config_provider.get().registry is None
 
 
-def test_home_is_an_empty_directory():
+def test_home_is_an_empty_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """``~/.stardag`` -- the user config, credentials and caches -- resolves to
     an empty temp directory, so a test that clears the config cache and
-    reloads cannot read the developer's user config."""
+    reloads cannot read the developer's user config.
+
+    Run from a temp directory: a *project* config in an ancestor of the
+    checkout is legitimately found by a reload, and is not what this checks.
+    """
+    monkeypatch.chdir(tmp_path)
     assert not (Path.home() / ".stardag").exists()
     clear_config_cache()
     assert load_config().registry is None
 
 
-def test_reloaded_default_target_root_is_under_the_isolated_home():
+def test_reloaded_default_target_root_is_under_the_isolated_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     """A reload falls back to the default target root under the *current*
     home, not the one resolved when stardag was imported."""
+    monkeypatch.chdir(tmp_path)
     clear_config_cache()
     root = load_config().target.roots["default"]
     assert Path(root).is_relative_to(Path.home())
