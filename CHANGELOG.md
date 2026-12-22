@@ -48,9 +48,10 @@ reference. Test suites are isolated from the developer's stardag config. See
   checks each one its discovery reaches before registering or running
   anything (discovery stops at a complete task, unless `register_all=True`);
   an incomplete one fails the build up front with
-  `sd.ReferenceIncompleteError`, naming each incomplete reference. `run()` raises `sd.TaskNotRunnableError`. A
-  reference given as a build root is only checked, never registered as a
-  root; a build of complete references only has nothing to do. An
+  `sd.ReferenceIncompleteError`, naming each incomplete reference. `run()`
+  raises `sd.TaskNotRunnableError`. A reference given as a build root is
+  only checked, never registered as a root; a build of complete references
+  only has nothing to do. An
   incomplete reference root is a discovery failure: with
   `raise_on_failure=False` or `fail_mode=CONTINUE` the resident and
   sequential builds return a `FAILURE` summary, with no build created.
