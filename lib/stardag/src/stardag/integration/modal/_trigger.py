@@ -15,6 +15,8 @@ the app discovers locally (``reactive_discovery="local"``).
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import logging
 import typing
 from uuid import UUID
@@ -27,7 +29,13 @@ from stardag._core.task_ref import (
     contains_refs,
     resolve_refs,
 )
-from stardag.build._registration import drop_reference_roots, new_id
+from stardag._core.completed_reference import is_reference
+from stardag.build._registration import (
+    drop_reference_roots,
+    new_id,
+    seen_with_reference_roots,
+    walk_aio,
+)
 from stardag.build._session import refuse_reference_completion_change
 from stardag.build._settings import (
     resident_settings,
@@ -84,6 +92,39 @@ def _hydrate_for_spawn(
             "the registry it creates the build in."
         )
     return resolve_refs(tasks, registry)
+
+
+def _checked_without_reference_roots(
+    task_list: list[BaseTask],
+    *,
+    settings: typing.Mapping[str, str] | None,
+    registry: typing.Any,
+) -> list[BaseTask]:
+    """The roots without their completed task references, each checked
+    complete, under the build's settings.
+
+    The deployed side never sees a reference root, so its walk cannot catch
+    a reference root beside another construction of its task id; the walk
+    of the remaining roots runs here too, seeded with the reference roots,
+    and raises :class:`~stardag.exceptions.InstanceConflictError` as a
+    build would. Only for a trigger holding reference roots: the settings
+    guard and the walk cost nothing otherwise.
+    """
+    with resident_settings(settings):
+        seen = seen_with_reference_roots(task_list)
+        without = drop_reference_roots(task_list)
+        if not without:
+            raise ValueError(
+                "Nothing to build: every root is a completed task reference, "
+                "and each is complete."
+            )
+        # In a thread of its own: build_trigger is sync, and may be called
+        # from code with an event loop running.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(
+                asyncio.run, walk_aio(without, seen=seen, registry=registry)
+            ).result()
+    return without
 
 
 class BuildTriggerResult(typing.NamedTuple):
@@ -282,17 +323,10 @@ class _Triggering:
         if build_id is not None and settings is None and not is_noop_registry(registry):
             checked_settings = resolve_settings(registry, build_id, None)
             settings_known = True
-        # A completed task reference is checked here, never sent as a root;
-        # under the build's settings, as every other completion check.
-        with resident_settings(checked_settings):
-            without_references = drop_reference_roots(task_list)
-        if not without_references:
-            raise ValueError(
-                "Nothing to build: every root is a completed task reference, "
-                "and each is complete."
+        if any(is_reference(t) for t in task_list):
+            tasks = task_list = _checked_without_reference_roots(
+                task_list, settings=checked_settings, registry=registry
             )
-        if len(without_references) != len(task_list):
-            tasks = task_list = without_references
         if (
             build_id is not None
             and allow_reference_completion

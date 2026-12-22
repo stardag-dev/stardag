@@ -116,7 +116,13 @@ def tasks_check(
     except TaskRehydrationError as e:
         error_console.print(f"[bold red]Error:[/bold red] {e}")
         raise typer.Exit(1)
-    observed_complete = task.complete()
+    from stardag.exceptions import ExternalTaskIncompleteError
+
+    try:
+        observed_complete = task.complete()
+    except ExternalTaskIncompleteError:
+        # An external task's complete() raises for a missing asset.
+        observed_complete = False
     observed_at = datetime.now(timezone.utc)
     registry_complete = info.status == "completed"
     payload: dict[str, Any] = {

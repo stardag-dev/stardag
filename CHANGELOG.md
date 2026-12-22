@@ -25,8 +25,13 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   is never run (`sd.TaskNotRunnableError`). A subclass implements
   `_complete()` (or `_complete_aio()`); the final `complete()` raises
   `sd.ExternalTaskIncompleteError` when the asset is missing, so a build
-  fails at discovery, before anything depending on it runs. Loadable by
-  also subclassing `sd.LoadableTask[T]`.
+  fails at discovery, before anything depending on it runs (one yielded from
+  a `run()` fails the yielding task). A subclass whose `complete()` is not
+  the ABC's (overridden, or another task class listed first) is refused at
+  construction. Loadable by also subclassing `sd.LoadableTask[T]`.
+  `stardag tasks check` reports a missing one as not complete, and
+  `stardag build --dry-run` lists incomplete external tasks and references
+  as failing the build.
 - A reference is never run. Every build path treats it as a leaf and
   checks it before registering or running anything; an incomplete one fails
   the build up front with `sd.ReferenceIncompleteError`, naming each

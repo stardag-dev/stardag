@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from uuid import UUID
 
 from stardag import BaseTask, TaskStruct, flatten_task_struct
-from stardag._core.instance import extend_path
+from stardag._core.instance import SeenInstances, extend_path
 from stardag._core.task_ref import resolve_refs_aio
 from stardag.build._base import (
     references_only_summary,
@@ -54,6 +54,7 @@ from stardag.build._concurrency import (
 from stardag.build._registration import (
     Walk,
     drop_reference_roots_aio,
+    seen_with_reference_roots,
     walk_aio,
     yield_batches,
 )
@@ -233,6 +234,7 @@ async def build_aio(
         # A completed task reference is checked, never sent as a root;
         # under the build's settings, as every other completion check.
         given = roots
+        seen = seen_with_reference_roots(roots)
         roots = await drop_reference_roots_aio(
             roots, max_concurrent=max_concurrent_discover
         )
@@ -240,6 +242,7 @@ async def build_aio(
             return references_only_summary(given)
         engine = _ResidentEngine(
             roots,
+            seen=seen,
             task_executor=task_executor or _default_executor(),
             fail_mode=fail_mode,
             session=ResidentSession(
@@ -280,8 +283,12 @@ class _ResidentEngine:
         register_all: bool,
         limiter: ConcurrencyLimiter,
         raise_on_failure: bool = True,
+        seen: SeenInstances | None = None,
     ) -> None:
         self.roots = roots
+        # Seeded with the build's completed task reference roots (see
+        # ``seen_with_reference_roots``).
+        self.seen = seen
         self.executor = task_executor
         self.fail_mode = fail_mode
         self.session = session
@@ -329,6 +336,7 @@ class _ResidentEngine:
         or an unstable body fails here, with no build created for it."""
         walk = await walk_aio(
             self.roots,
+            seen=self.seen,
             max_concurrent_discover=self.max_concurrent_discover,
             # The round trip guards registry rehydration; nothing is
             # registered without a registry.

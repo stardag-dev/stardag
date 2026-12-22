@@ -49,6 +49,7 @@ from stardag._core.instance import (
 )
 from stardag.exceptions import (
     APIError,
+    ExternalTaskIncompleteError,
     ReferenceBlockedError,
     ReferenceIncompleteError,
     StardagError,
@@ -146,6 +147,27 @@ def registration_item(
 # -----------------------------------------------------------------------------
 # Reference roots
 # -----------------------------------------------------------------------------
+
+
+def seen_with_reference_roots(roots: Sequence[BaseTask]) -> SeenInstances:
+    """A :class:`~stardag._core.instance.SeenInstances` holding the completed
+    task references among ``roots``.
+
+    Reference roots are checked and dropped before the walk (they are never
+    sent as roots), so the walk would not see them; a build entry point
+    seeds the walk with this instead, so a reference root and another
+    construction of its task id -- another reference root, or the real task
+    anywhere in the walk -- conflict as any two constructions do.
+
+    Raises:
+        InstanceConflictError: Two reference roots name one task id with
+            different instances.
+    """
+    seen = SeenInstances()
+    for root in roots:
+        if is_reference(root):
+            seen.observe(root, extend_path(None, root))
+    return seen
 
 
 def _without_reference_roots(
@@ -324,6 +346,7 @@ async def walk_aio(
     root_path: str | None = None,
     check_stability: bool = True,
     registry: RegistryABC | None = None,
+    report_incomplete_leaves: bool = False,
 ) -> Walk:
     """Walk ``roots``' DAG under the current scope; see the module docstring.
 
@@ -342,6 +365,9 @@ async def walk_aio(
             (a yielding parent), for conflict messages.
         check_stability: Run the serialization round trip once per distinct
             instance.
+        report_incomplete_leaves: Record an incomplete completed task
+            reference or a missing external task as not complete instead of
+            raising (a dry run that shows the plan); never for a build.
         registry: Where a ``TaskRef`` among the roots, or returned by a
             ``requires()``, is hydrated from. Default: the configured
             registry. The walk's ``roots`` are the hydrated tasks: a caller
@@ -388,7 +414,12 @@ async def walk_aio(
         # completion the world no longer has (S28). Structure (``deps``) is
         # reused -- within a scope it is deterministic; completion is not.
         async with semaphore:
-            complete = await task.complete_aio()
+            try:
+                complete = await task.complete_aio()
+            except ExternalTaskIncompleteError:
+                if not report_incomplete_leaves:
+                    raise
+                complete = False
         walk.observed_at[task.id] = _now()
         walk.complete[task.id] = complete
         if is_reference(task):
@@ -412,7 +443,7 @@ async def walk_aio(
         await run_concurrently([partial(visit, dep, path) for dep in deps])
 
     await run_concurrently([partial(visit, root, root_path) for root in root_list])
-    if incomplete_references:
+    if incomplete_references and not report_incomplete_leaves:
         raise ReferenceIncompleteError(
             [
                 (type(t).__name__, str(t.id))

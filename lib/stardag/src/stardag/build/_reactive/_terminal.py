@@ -27,6 +27,30 @@ async def handle_terminal(
     summary: "TickSummary",
     pass_result: "PassResult",
 ) -> str | None:
+    """:func:`_handle_terminal`; a build that ends here forgets its blocked
+    members' warnings."""
+    status = await _handle_terminal(
+        frontier,
+        build_id=build_id,
+        registry=registry,
+        config=config,
+        summary=summary,
+        pass_result=pass_result,
+    )
+    if status is not None:
+        _forget_blocked(build_id)
+    return status
+
+
+async def _handle_terminal(
+    frontier: BuildFrontier,
+    *,
+    build_id: UUID,
+    registry: RegistryABC,
+    config: "TickConfig",
+    summary: "TickSummary",
+    pass_result: "PassResult",
+) -> str | None:
     """Decide from a frontier (read before this pass acted) whether the
     build is finished, and end it. Returns the terminal status, or None to
     keep going.
@@ -98,23 +122,29 @@ async def handle_terminal(
     return "failed"
 
 
-#: ``(build id, task id)`` of every blocked member already warned about in
+#: Per build, the task ids of the blocked members already warned about in
 #: this process: a tick passes many times over one frontier, and a lingering
-#: tick serves several builds.
-_warned_blocked: set[tuple[str, str]] = set()
+#: tick serves several builds. A build's entry is dropped when it ends here,
+#: and the oldest builds' when more than ``_WARNED_BUILDS_MAX`` are held.
+_warned_blocked: dict[str, set[str]] = {}
+_WARNED_BUILDS_MAX = 256
 
 
 def _warn_blocked_once(build_id: object, frontier: BuildFrontier) -> None:
     """Log the frontier's blocked members, each once per build (per
     process); the stall reason still names them all."""
-    new = [
-        m for m in frontier.blocked if (str(build_id), m.task_id) not in _warned_blocked
-    ]
-    if not new:
-        return
-    _warned_blocked.update((str(build_id), m.task_id) for m in new)
-    described = describe_blocked(frontier.model_copy(update={"blocked": new}))
-    logger.warning(f"Build {build_id}: {described}")
+    warned = _warned_blocked.setdefault(str(build_id), set())
+    new = [m for m in frontier.blocked if m.task_id not in warned]
+    if new:
+        warned.update(m.task_id for m in new)
+        described = describe_blocked(frontier.model_copy(update={"blocked": new}))
+        logger.warning(f"Build {build_id}: {described}")
+    while len(_warned_blocked) > _WARNED_BUILDS_MAX:
+        _warned_blocked.pop(next(iter(_warned_blocked)))
+
+
+def _forget_blocked(build_id: object) -> None:
+    _warned_blocked.pop(str(build_id), None)
 
 
 def describe_blocked(frontier: BuildFrontier) -> str | None:

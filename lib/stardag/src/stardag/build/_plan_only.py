@@ -58,6 +58,7 @@ from stardag.build._registration import (
     drop_reference_roots_aio,
     DEFAULT_MAX_CONCURRENT_DISCOVER,
     Walk,
+    seen_with_reference_roots,
     walk_aio,
 )
 from stardag.build._session import ResidentSession
@@ -213,6 +214,7 @@ async def build_plan_only_aio(
     checked_settings = await resolve_settings_aio(registry, None, settings)
     # A completed task reference is checked, never sent as a root; under the
     # build's settings, as every other completion check.
+    seen = seen_with_reference_roots(hydrated)
     with resident_settings(checked_settings):
         if hydrated and all(is_reference(t) for t in hydrated):
             await drop_reference_roots_aio(  # raises if incomplete
@@ -242,6 +244,7 @@ async def build_plan_only_aio(
         # with no build created for it.
         walk = await walk_aio(
             roots,
+            seen=seen,
             max_concurrent_discover=max_concurrent_discover,
             register_all=True,
             # A reference ``requires()`` constructs hydrates from this

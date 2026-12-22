@@ -150,6 +150,82 @@ class TestYieldedOtherKind:
         assert excinfo.value.code == "instance_conflict"
 
 
+class TestReferenceRoots:
+    """A reference root is checked and dropped before the walk, but still
+    conflicts with another construction of its task id: the real task
+    anywhere in the build, or a different reference root."""
+
+    ENGINES = {
+        "build": lambda t, r: sd.build(t, registry=r),
+        "build_aio": lambda t, r: asyncio.run(sd.build_aio(t, registry=r)),
+        "build_sequential": lambda t, r: sd.build_sequential(t, registry=r),
+        "build_sequential_aio": lambda t, r: asyncio.run(
+            sd.build_sequential_aio(t, registry=r)
+        ),
+        "plan_only": lambda t, r: asyncio.run(
+            sd.build_aio(t, registry=r, plan_only=True)
+        ),
+    }
+
+    @staticmethod
+    def _conflict(excinfo: pytest.ExceptionInfo[BaseException]):
+        error = excinfo.value
+        while not isinstance(error, sd.InstanceConflictError) and getattr(
+            error, "exceptions", None
+        ):
+            error = error.exceptions[0]  # type: ignore[attr-defined]
+        assert isinstance(error, sd.InstanceConflictError), repr(excinfo.value)
+        return error
+
+    @pytest.mark.parametrize("engine", ENGINES.values(), ids=ENGINES.keys())
+    def test_a_reference_root_beside_the_real_task_conflicts(
+        self, engine, default_in_memory_fs_target: Target
+    ):
+        real = Produced(value=1)
+        real.target().save(1)
+        ref = ProducedReference(task_id=real.id, uri=real.target().uri)
+        registry = InMemoryRegistry()
+        with pytest.raises(BaseException) as excinfo:
+            engine([ref, AddOne(upstream=real)], registry)
+        assert "completed task reference" in str(self._conflict(excinfo))
+        assert registry.builds == {}
+        assert RAN == []
+
+    @pytest.mark.parametrize("engine", ENGINES.values(), ids=ENGINES.keys())
+    def test_a_reference_root_beside_another_reference_conflicts(
+        self, engine, default_in_memory_fs_target: Target
+    ):
+        ROWS["k"] = 1
+        task_id = uuid4()
+        root = Row(task_id=task_id, key="k")
+        nested = Row(task_id=task_id, key="k", description="other")
+        with pytest.raises(BaseException) as excinfo:
+            engine([root, AddOne(upstream=nested)], InMemoryRegistry())
+        self._conflict(excinfo)
+
+    @pytest.mark.parametrize("engine", ENGINES.values(), ids=ENGINES.keys())
+    def test_two_reference_roots_only_conflict(
+        self, engine, default_in_memory_fs_target: Target
+    ):
+        ROWS["k"] = 1
+        task_id = uuid4()
+        a, b = Row(task_id=task_id, key="k"), Row(task_id=task_id, key="j")
+        ROWS["j"] = 1
+        with pytest.raises(BaseException) as excinfo:
+            engine([a, b], InMemoryRegistry())
+        self._conflict(excinfo)
+
+    def test_the_same_reference_root_and_nested_is_fine(
+        self, default_in_memory_fs_target: Target
+    ):
+        ROWS["k"] = 1
+        ref = _row()
+        task = AddOne(upstream=ref)
+        assert sd.build([ref, task], registry=InMemoryRegistry()).status == (
+            BuildExitStatus.SUCCESS
+        )
+
+
 class TestInMemoryRegistryOrder:
     def _plan_with_reference_member(self):
         ROWS["k"] = 1
@@ -283,6 +359,41 @@ class TestResumeAndFlag:
         assert summary.task_count.previously_completed == 2
 
 
+class TestResumeOutage:
+    def test_an_outage_reading_the_resumed_build_degrades_in_warn_mode(
+        self, default_in_memory_fs_target: Target
+    ):
+        import httpx
+
+        class Down(InMemoryRegistry):
+            def build_get(self, build_id):  # type: ignore[override]
+                raise httpx.ConnectError("registry down")
+
+        registry = Down()
+        ROWS["k"] = 1
+        task = AddOne(upstream=_row())
+        build_id = registry.build_create(root_task_ids=[str(task.id)]).id
+        summary = sd.build(
+            task,
+            registry=registry,
+            resume_build_id=build_id,
+            allow_reference_completion=True,
+            on_registry_failure="warn",
+        )
+        assert summary.status == BuildExitStatus.SUCCESS
+        assert task.load() == 2
+        registry = Down()
+        task = AddOne(upstream=_row("k"))
+        build_id = registry.build_create(root_task_ids=[str(task.id)]).id
+        with pytest.raises(httpx.ConnectError):
+            sd.build(
+                task,
+                registry=registry,
+                resume_build_id=build_id,
+                allow_reference_completion=True,
+            )
+
+
 class TestBlockedWarnedOnce:
     def test_a_blocked_reference_is_warned_about_once_per_build(
         self, default_in_memory_fs_target: Target, caplog: pytest.LogCaptureFixture
@@ -300,6 +411,20 @@ class TestBlockedWarnedOnce:
             _warn_blocked_once(build_id, frontier)
             _warn_blocked_once(build_id, frontier)
         assert len([r for r in caplog.records if str(ref.id) in r.getMessage()]) == 1
+
+    def test_the_memory_of_warnings_is_bounded(self):
+        from stardag.build._reactive import _terminal
+        from stardag.registry import BuildFrontier
+
+        build_id = uuid4()
+        for _ in range(_terminal._WARNED_BUILDS_MAX + 10):
+            build_id = uuid4()
+            _terminal._warn_blocked_once(
+                build_id, BuildFrontier.model_validate({"build_id": str(build_id)})
+            )
+        assert len(_terminal._warned_blocked) <= _terminal._WARNED_BUILDS_MAX
+        _terminal._forget_blocked(build_id)
+        assert str(build_id) not in _terminal._warned_blocked
 
 
 class TestTaskRefToAReferenceInstance:

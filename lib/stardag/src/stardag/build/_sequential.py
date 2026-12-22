@@ -32,7 +32,7 @@ from uuid import UUID
 
 from stardag import BaseTask, TaskStruct, flatten_task_struct
 from stardag._core.base_task import _has_custom_run, _has_custom_run_aio
-from stardag._core.instance import extend_path
+from stardag._core.instance import SeenInstances, extend_path
 from stardag._core.task_ref import resolve_refs, resolve_refs_aio
 from stardag.build._base import (
     references_only_summary,
@@ -52,6 +52,7 @@ from stardag.build._registration import (
     Walk,
     drop_reference_roots,
     drop_reference_roots_aio,
+    seen_with_reference_roots,
     walk_aio,
     yield_batches,
 )
@@ -187,8 +188,12 @@ class _SequentialEngine:
         register_all: bool,
         max_concurrent_discover: int,
         raise_on_failure: bool = True,
+        seen: SeenInstances | None = None,
     ) -> None:
         self.roots = roots
+        # Seeded with the build's completed task reference roots (see
+        # ``seen_with_reference_roots``).
+        self.seen = seen
         self.raise_on_failure = raise_on_failure
         # Every task failure in order (the deepest first: the one that
         # raised), and why the registry stopped the build, once it has.
@@ -346,6 +351,7 @@ class _SequentialEngine:
         try:
             walk = await walk_aio(
                 self.roots,
+                seen=self.seen,
                 max_concurrent_discover=self.max_concurrent_discover,
                 check_stability=session.enabled,
                 register_all=self.register_all,
@@ -513,6 +519,7 @@ def build_sequential(
     # A completed task reference is checked, never sent as a root; under the
     # build's settings, as every other completion check.
     given = roots
+    seen = seen_with_reference_roots(roots)
     with resident_settings(checked):
         roots = drop_reference_roots(roots)
     if given and not roots:
@@ -520,6 +527,7 @@ def build_sequential(
     caller = _CallerThread()
     engine = _SequentialEngine(
         roots,
+        seen=seen,
         session=_session(
             registry,
             on_registry_failure=on_registry_failure,
@@ -662,6 +670,7 @@ async def build_sequential_aio(
     # A completed task reference is checked, never sent as a root; under the
     # build's settings, as every other completion check.
     given = roots
+    seen = seen_with_reference_roots(roots)
     with resident_settings(checked):
         roots = await drop_reference_roots_aio(
             roots, max_concurrent=max_concurrent_discover
@@ -670,6 +679,7 @@ async def build_sequential_aio(
         return references_only_summary(given)
     engine = _SequentialEngine(
         roots,
+        seen=seen,
         session=_session(
             registry,
             on_registry_failure=on_registry_failure,

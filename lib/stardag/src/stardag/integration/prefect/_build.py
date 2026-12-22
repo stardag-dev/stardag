@@ -50,6 +50,7 @@ from stardag.build._base import (
 from stardag.build._registration import (
     DEFAULT_MAX_CONCURRENT_DISCOVER,
     drop_reference_roots_aio,
+    seen_with_reference_roots,
     walk_aio,
     yield_batches,
 )
@@ -319,6 +320,7 @@ async def build_aio(
     task_list = await resolve_refs_aio(task_list, session.registry)
     # A completed task reference is checked, never sent as a root.
     given = len(task_list)
+    seen = seen_with_reference_roots(task_list)
     task_list = await drop_reference_roots_aio(
         task_list, max_concurrent=DEFAULT_MAX_CONCURRENT_DISCOVER
     )
@@ -326,6 +328,7 @@ async def build_aio(
         return {}
     walk = await walk_aio(
         task_list,
+        seen=seen,
         registry=session.registry,
         max_concurrent_discover=DEFAULT_MAX_CONCURRENT_DISCOVER,
     )

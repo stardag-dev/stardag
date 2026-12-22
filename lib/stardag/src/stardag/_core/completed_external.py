@@ -12,7 +12,8 @@ ordinary task in every respect but two:
   either returns True or raises
   :class:`~stardag.exceptions.ExternalTaskIncompleteError`. A build checks
   completeness at discovery, so a missing asset fails the build there,
-  before anything that depends on it runs.
+  before anything that depends on it runs (or, yielded from a ``run()``,
+  fails the yielding task).
 
 Contrast :class:`~stardag.CompletedTaskReferenceABC`, which names a task
 that *was* built (here or elsewhere) by its task id, for when its class is
@@ -45,6 +46,16 @@ def _check_implements_check(cls: type) -> None:
             "CompletedExternalTaskABC is abstract: subclass it and implement "
             "_complete() or _complete_aio()."
         )
+    for name in ("complete", "complete_aio"):
+        if getattr(cls, name) is not getattr(CompletedExternalTaskABC, name):
+            raise TypeError(
+                f"External task class '{cls.__name__}' does not use "
+                f"CompletedExternalTaskABC.{name}(): it overrides it, or a base "
+                f"class listed before CompletedExternalTaskABC (such as "
+                f"sd.Task) provides its own. Implement _complete() or "
+                f"_complete_aio() instead, and list CompletedExternalTaskABC "
+                f"before any other task class."
+            )
     if abc.ABC in cls.__bases__:
         return
     implemented = any(
@@ -78,7 +89,11 @@ class CompletedExternalTaskABC(BaseTask, abc.ABC):
     final: it returns True when the asset exists and otherwise raises
     :class:`~stardag.exceptions.ExternalTaskIncompleteError`, so a build
     holding a missing asset fails when discovery checks it, before anything
-    runs that depends on it.
+    runs that depends on it. One yielded from a ``run()`` is discovered only
+    then, and fails the yielding task (subject to its retry policy).
+    ``complete()`` must stay this class's: a subclass that overrides it, or
+    lists another task class (such as ``sd.Task``) first, is refused at
+    construction.
 
     For a task that *was* built, whose class is gone, use
     :class:`~stardag.CompletedTaskReferenceABC` instead: it keeps the built

@@ -233,3 +233,30 @@ async def test_a_reference_and_the_real_task_conflict_before_the_graph(
         await build_it()
     assert RAN == []
     assert registry.plans == {}
+
+
+@pytest.mark.skipif(not prefect_available, reason="Prefect is not installed")
+async def test_a_reference_root_beside_the_real_task_conflicts(
+    default_in_memory_fs_target,
+):
+    from stardag.testing import InMemoryRegistry
+
+    from tests.test_build.test_completed_references import (
+        AddOne,
+        Produced,
+        ProducedReference,
+    )
+
+    assert build_aio is not None
+    real = Produced(value=7)
+    real.target().save(7)
+    ref = ProducedReference(task_id=real.id, uri=real.target().uri)
+    registry = InMemoryRegistry()
+
+    @flow  # type: ignore
+    async def build_it():
+        await build_aio([ref, AddOne(upstream=real)], registry=registry)  # type: ignore
+
+    with pytest.raises(sd.InstanceConflictError):
+        await build_it()
+    assert registry.builds == {}

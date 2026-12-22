@@ -6,13 +6,17 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from uuid import UUID
 
 import pytest
 from typer.testing import CliRunner
 
+import stardag as sd
 from stardag._cli import app as cli
 from stardag._cli._roots import RefError, parse_params, resolve_roots
 from stardag.utils.testing.simple_dag import LeafTask, get_simple_dag
+
+sd.auto_namespace(__name__)
 
 runner = CliRunner(env={"COLUMNS": "240"})
 
@@ -308,3 +312,58 @@ class TestResolveRoots:
     def test_a_missing_attribute_is_refused(self):
         with pytest.raises(RefError):
             resolve_roots(["stardag.utils.testing.simple_dag:nope"], {})
+
+
+class _DryRunMissingAsset(sd.CompletedExternalTaskABC):
+    uri: str
+
+    def _complete(self) -> bool:
+        return False
+
+
+class _DryRunReference(sd.CompletedTaskReferenceABC):
+    def complete(self) -> bool:
+        return False
+
+
+class _DryRunUses(sd.Task[int]):
+    asset: sd.SubClass[sd.BaseTask]
+    reference: sd.SubClass[sd.BaseTask]
+
+    def requires(self):
+        return [self.asset, self.reference]
+
+    def run(self) -> None:
+        self._save(0)
+
+
+def never_built_dag() -> _DryRunUses:
+    return _DryRunUses(
+        asset=_DryRunMissingAsset(uri="s3://bucket/missing"),
+        reference=_DryRunReference(
+            task_id=UUID("6f1c2c62-1f5c-5a0e-9b8e-3a4f0e1d2c3b")
+        ),
+    )
+
+
+class TestDryRunNeverBuilt:
+    REF = "tests.test__cli.test_build_command:never_built_dag"
+
+    def test_json_lists_them_as_failing_the_build(self, default_in_memory_fs_target):
+        result = runner.invoke(cli, ["build", self.REF, "--dry-run", "--json"])
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        # The CLI imports this module under its own name, so compare by
+        # class, not by id.
+        names = {r["task_id"]: r["task"].rsplit(".", 1)[-1] for r in payload["tasks"]}
+        assert sorted(names[t] for t in payload["missing_never_built"]) == [
+            "_DryRunMissingAsset",
+            "_DryRunReference",
+        ]
+        assert payload["to_run"] == 1
+
+    def test_the_table_says_the_build_would_fail(self, default_in_memory_fs_target):
+        result = runner.invoke(cli, ["build", self.REF, "--dry-run"])
+        assert result.exit_code == 0, result.output
+        assert "never built: the build fails" in result.output
+        assert "would fail up front" in result.output

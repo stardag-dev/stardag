@@ -183,7 +183,13 @@ class ResidentSession:
         if not self.enabled:
             return
         if resume_build_id is not None and self.allow_reference_completion:
-            build = await self.registry.build_get_aio(resume_build_id)
+            try:
+                build = await self.registry.build_get_aio(resume_build_id)
+            except Exception as e:
+                # An outage, like any registry call here: raised, or in
+                # ``warn`` mode the build carries on without the registry.
+                self._degrade(e, "Failed to read the resumed build")
+                return
             refuse_reference_completion_change(build)
         try:
             self.deployment_id = await resolve_deployment_id_aio(

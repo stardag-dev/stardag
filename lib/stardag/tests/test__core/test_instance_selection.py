@@ -299,3 +299,27 @@ def test_tasks_ref_with_only_reference_instances_says_so(monkeypatch):
     result = runner.invoke(cli, ["tasks", "ref", str(RAN.id), "--instance", "newest"])
     assert result.exit_code != 0
     assert "completed task references" in result.output
+
+
+class _MissingAsset(sd.CompletedExternalTaskABC):
+    uri: str
+
+    def _complete(self) -> bool:
+        return False
+
+
+def test_tasks_check_reports_a_missing_external_task_as_not_complete(monkeypatch):
+    registry = InMemoryRegistry()
+    asset = _MissingAsset(uri="s3://bucket/never-delivered")
+    registry.add_instance(
+        body=asset.instance_body(), task_id=asset.id, instance_id=uuid4()
+    )
+    registry.tasks[str(asset.id)].status = "completed"
+    _patched(registry, monkeypatch)
+    result = runner.invoke(
+        cli, ["tasks", "check", str(asset.id), "-m", __name__, "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["observed_complete"] is False
+    assert payload["agrees"] is False

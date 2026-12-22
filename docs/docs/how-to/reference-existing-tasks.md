@@ -412,8 +412,9 @@ who registered the task:
   `sd.ReferenceBlockedError` naming the reference. Build the referenced
   task, or pass `allow_reference_completion=True` (to `sd.build`, the
   sequential builds, `sd.register`, the Prefect builds or `build_trigger`)
-  to accept the reference's own check for this build. A re-triggered build
-  keeps the value it was created with; passing a different one is refused.
+  to accept the reference's own check for this build. A resumed or re-triggered
+  build keeps the value it was created with: passing `True` for a build
+  created without it is refused, and the default `False` changes nothing.
 
 If the referenced task is invalidated after the build started, the
 reference is reported as blocked, not run, and a reactive build that can
@@ -449,10 +450,16 @@ an ordinary task whose parameters identify the asset, by subclassing
   `_complete_aio()`) to say whether the asset exists. `complete()` is final:
   it returns `True`, or raises `sd.ExternalTaskIncompleteError` naming the
   class and id. A build checks completeness when it discovers the task, so
-  a missing asset fails the build there, before anything that depends on it
-  runs.
+  a missing asset in the static DAG fails the build there, before anything
+  that depends on it runs. One yielded from a `run()` (a dynamic
+  dependency) is discovered only then, and fails the yielding task, subject
+  to its retry policy.
 - **Loadable by choice**, as for references: also subclass
   `sd.LoadableTask[T]` and implement `load()`.
+- **Its `complete()` stays the ABC's.** Subclassing another task class too
+  (`class X(sd.Task[int], sd.CompletedExternalTaskABC)`) would put that
+  class's `complete()` first; such a class is refused at construction with
+  a `TypeError`.
 
 ```python fixture:default_in_memory_fs_target
 import stardag as sd

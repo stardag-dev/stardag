@@ -121,6 +121,16 @@ class TestBehaviour:
         with pytest.raises(TypeError, match="_complete"):
             NoCheck(uri="u")
 
+    def test_another_task_class_listed_first_is_refused(self):
+        class Shadowed(sd.Task[int], sd.CompletedExternalTaskABC):  # type: ignore[misc]
+            uri: str
+
+            def _complete(self) -> bool:
+                return False
+
+        with pytest.raises(TypeError, match="CompletedExternalTaskABC.complete"):
+            Shadowed(uri="u")
+
     def test_the_abc_itself_cannot_be_constructed(self):
         with pytest.raises(TypeError):
             sd.CompletedExternalTaskABC()  # type: ignore[abstract]

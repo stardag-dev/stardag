@@ -107,8 +107,9 @@ class CompletedTaskReferenceABC(BaseTask, abc.ABC):
     Use it for a task that was built, here or elsewhere, when the class that
     produced it is gone or no longer validates its stored body
     (``MyTask.ref(...)`` needs the class). For an asset that never was a
-    Stardag task, use :class:`~stardag.CompletedExternalTaskABC`. Registering a build that holds a reference
-    needs a registry that supports them; an older one is refused with
+    Stardag task, use :class:`~stardag.CompletedExternalTaskABC`.
+    Registering a build that holds a reference needs a registry that
+    supports them; an older one is refused with
     :class:`~stardag.exceptions.ReferencesUnsupportedError`.
 
     Example:
