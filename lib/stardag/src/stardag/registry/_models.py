@@ -47,6 +47,12 @@ class RegistrationItem(BaseModel):
     registry marks the task COMPLETED on a positive observation and
     withdraws a completion on a negative one (the only path out of
     COMPLETED, design.md "Invalidation").
+
+    ``is_reference`` marks the instance of a completed task reference
+    (``sd.CompletedTaskReferenceABC``): never scheduled, sent with
+    ``declared_upstreams=[]`` and ``observed_complete=True``. The key is on
+    the wire only when true, so a build without references sends exactly
+    what an older registry accepts.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -61,9 +67,14 @@ class RegistrationItem(BaseModel):
     declared_upstreams: list[str] | None = None
     observed_complete: bool = False
     observed_at: datetime
+    is_reference: bool = False
 
     def wire(self) -> dict[str, Any]:
-        return self.model_dump(mode="json")
+        data = self.model_dump(mode="json")
+        if not self.is_reference:
+            # Omitted, not sent as false: an older registry forbids the key.
+            del data["is_reference"]
+        return data
 
 
 # -----------------------------------------------------------------------------
@@ -103,6 +114,10 @@ class BuildInfo(_Response):
     #: Registers and runs nothing: created PENDING, ends REGISTERED. False
     #: from a registry that does not serve it.
     plan_only: bool = False
+    #: A completed task reference's observation completes its task even
+    #: when a real task class registered it. False from a registry that
+    #: does not serve it.
+    allow_reference_completion: bool = False
 
 
 class BuildListPage(_Response):
@@ -238,6 +253,14 @@ class ClosureOutcome(_Response):
     build_failed: bool = False
 
 
+class FrontierBlocked(FrontierMember):
+    """A member the registry will not hand out as it stands, and why:
+    ``reference_incomplete`` for a completed task reference whose task is no
+    longer COMPLETED (the registry never runs a reference)."""
+
+    reason: str = ""
+
+
 class BuildFrontier(_Response):
     """The scheduling state of a build's active plan (design.md, "The
     runnable rule"), after the closure step.
@@ -248,6 +271,9 @@ class BuildFrontier(_Response):
     - ``discovery_jobs``: non-COMPLETED members whose instance was never
       expanded — a tick rehydrates, evaluates ``requires()`` and registers.
     - ``running``: members under a live claim, whoever holds it.
+    - ``blocked``: members that will not be handed out as they stand, with
+      a ``reason`` (``reference_incomplete``: a completed task reference
+      whose task was invalidated after it registered).
 
     ``plan_id`` is None when the build has no active plan yet (the static
     phase has not started). ``plan_complete`` is a diagnostic: ``/complete``
@@ -266,6 +292,8 @@ class BuildFrontier(_Response):
     runnable: list[FrontierMember] = Field(default_factory=list)
     discovery_jobs: list[FrontierMember] = Field(default_factory=list)
     running: list[FrontierMember] = Field(default_factory=list)
+    #: Diagnostic; empty from a registry that does not serve it.
+    blocked: list[FrontierBlocked] = Field(default_factory=list)
     closure: ClosureOutcome | None = None
 
 
@@ -354,6 +382,10 @@ class TaskInstanceInfo(_Response):
     body: dict[str, Any]
     expanded_at: datetime | None = None
     created_at: datetime | None = None
+    #: Registered by a completed task reference (``sd.CompletedTaskReferenceABC``):
+    #: the body is the reference's, not the task's own. False from a
+    #: registry that does not serve it.
+    is_reference: bool = False
 
 
 class TaskInfo(_Response):
@@ -389,11 +421,19 @@ class TaskInfo(_Response):
     instances: list["TaskInstanceInfo"] = Field(default_factory=list)
 
     @property
+    def own_instances(self) -> list["TaskInstanceInfo"]:
+        """``instances`` without those registered by a completed task
+        reference, whose bodies are the reference's, not the task's."""
+        return [i for i in self.instances if not i.is_reference]
+
+    @property
     def body(self) -> dict[str, Any] | None:
-        """The newest instance's body, or ``None`` without one. A task has
-        no parameters — an instance does — so a caller not asking for a
-        specific scope (``from_registry``) takes the newest as its default."""
-        return self.instances[0].body if self.instances else None
+        """The newest own instance's body (see :attr:`own_instances`), or
+        ``None`` without one. A task has no parameters — an instance does —
+        so a caller not asking for a specific scope takes the newest as its
+        default."""
+        own = self.own_instances
+        return own[0].body if own else None
 
 
 class TaskListPage(_Response):
@@ -559,6 +599,7 @@ __all__ = [
     "DeploymentKind",
     "EventInfo",
     "ExecutionInfo",
+    "FrontierBlocked",
     "FrontierMember",
     "MembersResult",
     "PlanDetail",

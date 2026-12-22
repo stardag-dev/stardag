@@ -27,6 +27,7 @@ from typing import (
     Generator,
     Generic,
     Literal,
+    Sequence,
     TypeVar,
 )
 from uuid import UUID
@@ -678,6 +679,33 @@ def is_refusal(error: BaseException) -> bool:
         and error.status_code is not None
         and 400 <= error.status_code < 500
         and error.status_code not in (401, 403, 404, 408, 429)
+    )
+
+
+def references_only_summary(references: "Sequence[BaseTask]") -> "BuildSummary":
+    """The summary of a build whose every root was a completed task
+    reference, checked complete: nothing to register or run. Counted once
+    per task id."""
+    count = len({task.id for task in references})
+    return BuildSummary(
+        status=BuildExitStatus.SUCCESS,
+        task_count=TaskCount(discovered=count, previously_completed=count),
+    )
+
+
+def raises_discovery_failure(fail_mode: FailMode, raise_on_failure: bool) -> bool:
+    """Whether a build raises a failure before anything ran (discovery, or
+    checking its completed task reference roots), as the engines do: only in
+    ``FAIL_FAST`` with ``raise_on_failure``. Otherwise it returns
+    :func:`discovery_failure_summary`."""
+    return fail_mode == FailMode.FAIL_FAST and raise_on_failure
+
+
+def discovery_failure_summary(error: BaseException) -> "BuildSummary":
+    """The ``FAILURE`` summary of a build that failed before a registry
+    build was created: nothing ran, no build id."""
+    return BuildSummary(
+        status=BuildExitStatus.FAILURE, task_count=TaskCount(), error=error
     )
 
 

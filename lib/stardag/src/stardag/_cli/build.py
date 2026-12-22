@@ -65,11 +65,20 @@ def _dry_run(
     roots: list[BaseTask], settings: dict[str, str] | None, json_output: bool
 ) -> None:
     """Discover locally, as a build's static phase would, and print it."""
+    from stardag._core.completed_external import CompletedExternalTaskABC
+    from stardag._core.completed_reference import is_reference
     from stardag.build._registration import walk_aio
     from stardag.utils.env import temp_env_vars
 
     with temp_env_vars(settings or {}):
-        walk = asyncio.run(walk_aio(roots))
+        # A missing external task or an incomplete reference is shown, not
+        # raised: a build would fail on it up front.
+        walk = asyncio.run(walk_aio(roots, report_incomplete_leaves=True))
+
+    def never_built(t: BaseTask) -> bool:
+        """A task no build runs: its absence fails the build."""
+        return is_reference(t) or isinstance(t, CompletedExternalTaskABC)
+
     root_ids = {r.id for r in roots}
     rows: list[dict[str, Any]] = [
         {
@@ -79,10 +88,12 @@ def _dry_run(
             "expanded": t.id in walk.deps,
             "upstreams": [str(d.id) for d in walk.deps.get(t.id, [])],
             "is_root": t.id in root_ids,
+            "never_built": never_built(t),
         }
         for t in walk.order
     ]
-    todo = sum(1 for r in rows if not r["complete"])
+    blocking = [r for r in rows if r["never_built"] and not r["complete"]]
+    todo = sum(1 for r in rows if not r["complete"]) - len(blocking)
     if json_output:
         emit_json(
             {
@@ -90,7 +101,8 @@ def _dry_run(
                 "settings": settings or {},
                 "tasks": rows,
                 "to_run": todo,
-                "previously_completed": len(rows) - todo,
+                "previously_completed": len(rows) - todo - len(blocking),
+                "missing_never_built": [r["task_id"] for r in blocking],
             }
         )
         return
@@ -101,15 +113,25 @@ def _dry_run(
         table.add_row(
             r["task_id"],
             r["task"],
-            "yes" if r["complete"] else "no",
+            "yes"
+            if r["complete"]
+            else ("no (never built: the build fails)" if r["never_built"] else "no"),
             str(len(r["upstreams"])) if r["expanded"] else "- (not expanded)",
             "yes" if r["is_root"] else "",
         )
     console.print(table)
     console.print(
-        f"{len(rows)} task(s): {todo} to run, {len(rows) - todo} already "
-        "complete. Dry run — no build was created and nothing ran."
+        f"{len(rows)} task(s): {todo} to run, "
+        f"{len(rows) - todo - len(blocking)} already complete. Dry run — no "
+        "build was created and nothing ran."
     )
+    if blocking:
+        listed = ", ".join(f"{r['task']} {r['task_id']}" for r in blocking)
+        console.print(
+            f"[bold red]{len(blocking)} external task(s) or completed task "
+            f"reference(s) are not complete[/bold red], and a build never "
+            f"builds them, so it would fail up front: {listed}."
+        )
 
 
 def build_command(

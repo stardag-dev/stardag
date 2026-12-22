@@ -23,6 +23,7 @@ from stardag.exceptions import (
     NotFoundError,
     QuotaExceededError,
     RateLimitError,
+    ReferencesUnsupportedError,
     execution_not_wanted,
 )
 from stardag.registry import APIRegistry, RegistrationItem
@@ -183,6 +184,34 @@ class TestRoutes:
             3,
             2,
         )
+
+    def test_allow_reference_completion_is_sent_only_when_true(self):
+        recorder = _Recorder({("POST", "/api/v2/builds"): BUILD})
+        registry = _registry(recorder)
+        registry.build_create(root_task_ids=["t1"])
+        assert "allow_reference_completion" not in recorder.body()
+        registry.build_create(root_task_ids=["t1"], allow_reference_completion=True)
+        assert recorder.body()["allow_reference_completion"] is True
+
+    def test_is_reference_is_on_the_wire_only_when_true(self):
+        # Omitted for an ordinary item, so a build without references sends
+        # exactly what a registry predating them accepts.
+        plan_id = uuid4()
+        recorder = _Recorder()
+        registry = _registry(recorder)
+        reference = _item("t2").model_copy(
+            update={
+                "is_reference": True,
+                "declared_upstreams": [],
+                "observed_complete": True,
+            }
+        )
+        registry.plan_register_members(plan_id, [_item(), reference])
+        plain, sent_reference = recorder.body()["items"]
+        assert "is_reference" not in plain
+        assert sent_reference["is_reference"] is True
+        assert sent_reference["declared_upstreams"] == []
+        assert sent_reference["observed_complete"] is True
 
     def test_a_claiming_start_and_a_non_claiming_one(self):
         plan_id = uuid4()
@@ -621,6 +650,53 @@ class TestErrors:
         assert excinfo.value.status_code == 409
         assert (excinfo.value.payload or {})["fields"] == ["w"]
         assert "two instances" in str(excinfo.value)
+
+    def test_an_older_registry_refusing_is_reference_says_upgrade(self):
+        # FastAPI's 422 from a registry whose ``RegistrationItem`` predates
+        # completed task references (``extra="forbid"``).
+        detail = [
+            {
+                "type": "extra_forbidden",
+                "loc": ["body", "items", 0, "is_reference"],
+                "msg": "Extra inputs are not permitted",
+                "input": True,
+            }
+        ]
+        registry = self._refusing(422, detail)
+        item = _item().model_copy(
+            update={"is_reference": True, "declared_upstreams": []}
+        )
+        with pytest.raises(ReferencesUnsupportedError) as excinfo:
+            registry.plan_register_members(uuid4(), [item])
+        assert excinfo.value.status_code == 422
+        assert "does not support completed task references" in str(excinfo.value)
+        assert "upgrade" in str(excinfo.value)
+
+    def test_an_older_registry_refusing_the_build_flag_says_upgrade(self):
+        detail = [
+            {
+                "type": "extra_forbidden",
+                "loc": ["body", "allow_reference_completion"],
+                "msg": "Extra inputs are not permitted",
+            }
+        ]
+        registry = self._refusing(422, detail)
+        with pytest.raises(ReferencesUnsupportedError):
+            registry.build_create(root_task_ids=["t1"], allow_reference_completion=True)
+
+    def test_any_other_422_stays_a_plain_api_error(self):
+        detail = [
+            {
+                "type": "extra_forbidden",
+                "loc": ["body", "items", 0, "something_else"],
+                "msg": "Extra inputs are not permitted",
+            }
+        ]
+        registry = self._refusing(422, detail)
+        with pytest.raises(APIError) as excinfo:
+            registry.plan_register_members(uuid4(), [_item()])
+        assert not isinstance(excinfo.value, ReferencesUnsupportedError)
+        assert excinfo.value.status_code == 422
 
     def test_a_404_is_a_not_found_with_its_payload(self):
         registry = self._refusing(404, {"code": "unknown_build", "message": "no build"})

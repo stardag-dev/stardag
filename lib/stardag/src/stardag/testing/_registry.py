@@ -69,6 +69,10 @@ if TYPE_CHECKING:
     from stardag.artifact import Artifact
 
 
+#: ``GET /tasks/{id}``'s default page of instances (the server's ``limit``).
+TASK_GET_INSTANCE_LIMIT = 50
+
+
 class InMemoryRegistry(
     YieldMixin,
     ExclusionMixin,
@@ -184,12 +188,14 @@ class InMemoryRegistry(
         description: str | None = None,
         executor_metadata: dict[str, Any] | None = None,
         plan_only: bool = False,
+        allow_reference_completion: bool = False,
     ) -> BuildInfo:
         self._record(
             "build_create",
             root_task_ids=list(root_task_ids),
             build_id=build_id,
             plan_only=plan_only,
+            allow_reference_completion=allow_reference_completion,
         )
         if not root_task_ids:
             raise refuse("invalid_request", "root_task_ids is required", status=422)
@@ -209,6 +215,7 @@ class InMemoryRegistry(
             created_at=now,
             last_active_at=now,
             plan_only=plan_only,
+            allow_reference_completion=allow_reference_completion,
             status="pending" if plan_only else "running",
         )
         self.builds[build_id] = build
@@ -455,7 +462,10 @@ class InMemoryRegistry(
 
     def task_get(self, task_id: str) -> TaskInfo:
         task = self.task(task_id)
-        # Insertion order is oldest-first; the server reads newest first.
+        # Insertion order is oldest-first; the server reads newest first,
+        # every real instance before any completed task reference's, and at
+        # most ``TASK_GET_INSTANCE_LIMIT``: the newest real instance is on
+        # the page whenever one exists.
         instances = [
             TaskInstanceInfo(
                 id=i.id,
@@ -463,12 +473,14 @@ class InMemoryRegistry(
                 settings_hash=i.settings_hash,
                 instance_hash=i.instance_hash,
                 body=i.body,
+                is_reference=i.is_reference,
             )
             for i in self.instances.values()
             if i.task_id == task.task_id
         ]
         instances.reverse()
-        return self._task_summary(task, instances=instances)
+        instances.sort(key=lambda i: i.is_reference)  # stable: newest first
+        return self._task_summary(task, instances=instances[:TASK_GET_INSTANCE_LIMIT])
 
     def task_annotate(
         self,

@@ -96,21 +96,33 @@ def tasks_check(
         _fail(e)
     finally:
         registry.close()
-    if not info.instances:
+    if not info.own_instances:
+        only_references = (
+            " (only instances registered by completed task references, whose "
+            "bodies are not the task's own)"
+            if info.instances
+            else ""
+        )
         error_console.print(
             f"[bold red]Error:[/bold red] the registry holds no instance of "
-            f"task {task_id} to rehydrate."
+            f"task {task_id} to rehydrate{only_references}."
         )
         raise typer.Exit(1)
     from stardag._core.rehydrate import TaskRehydrationError, task_from_registry_data
 
-    instance = info.instances[0]
+    instance = info.own_instances[0]
     try:
         task = task_from_registry_data(instance.body, expected_task_id=task_id)
     except TaskRehydrationError as e:
         error_console.print(f"[bold red]Error:[/bold red] {e}")
         raise typer.Exit(1)
-    observed_complete = task.complete()
+    from stardag.exceptions import ExternalTaskIncompleteError
+
+    try:
+        observed_complete = task.complete()
+    except ExternalTaskIncompleteError:
+        # An external task's complete() raises for a missing asset.
+        observed_complete = False
     observed_at = datetime.now(timezone.utc)
     registry_complete = info.status == "completed"
     payload: dict[str, Any] = {

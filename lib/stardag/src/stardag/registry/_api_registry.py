@@ -97,6 +97,7 @@ class APIRegistry(APIRegistryLedger, APIRegistryReads, RegistryABC):
         description: str | None = None,
         executor_metadata: dict[str, Any] | None = None,
         plan_only: bool = False,
+        allow_reference_completion: bool = False,
     ) -> BuildInfo:
         return self.call(
             _build_create_req(
@@ -106,6 +107,7 @@ class APIRegistry(APIRegistryLedger, APIRegistryReads, RegistryABC):
                 description,
                 executor_metadata,
                 plan_only,
+                allow_reference_completion,
             )
         )
 
@@ -118,6 +120,7 @@ class APIRegistry(APIRegistryLedger, APIRegistryReads, RegistryABC):
         description: str | None = None,
         executor_metadata: dict[str, Any] | None = None,
         plan_only: bool = False,
+        allow_reference_completion: bool = False,
     ) -> BuildInfo:
         return await self.acall(
             _build_create_req(
@@ -127,6 +130,7 @@ class APIRegistry(APIRegistryLedger, APIRegistryReads, RegistryABC):
                 description,
                 executor_metadata,
                 plan_only,
+                allow_reference_completion,
             )
         )
 

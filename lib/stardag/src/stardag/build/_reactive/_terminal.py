@@ -27,6 +27,30 @@ async def handle_terminal(
     summary: "TickSummary",
     pass_result: "PassResult",
 ) -> str | None:
+    """:func:`_handle_terminal`; a build that ends here forgets its blocked
+    members' warnings."""
+    status = await _handle_terminal(
+        frontier,
+        build_id=build_id,
+        registry=registry,
+        config=config,
+        summary=summary,
+        pass_result=pass_result,
+    )
+    if status is not None:
+        _forget_blocked(build_id)
+    return status
+
+
+async def _handle_terminal(
+    frontier: BuildFrontier,
+    *,
+    build_id: UUID,
+    registry: RegistryABC,
+    config: "TickConfig",
+    summary: "TickSummary",
+    pass_result: "PassResult",
+) -> str | None:
     """Decide from a frontier (read before this pass acted) whether the
     build is finished, and end it. Returns the terminal status, or None to
     keep going.
@@ -60,6 +84,8 @@ async def handle_terminal(
             logger.info(f"Build {build_id} not complete after all: {e}")
             return None
         return "completed"
+    blocked = describe_blocked(frontier)
+    _warn_blocked_once(build_id, frontier)
     if pass_result.acted or pass_result.limit_denied or pass_result.claim_denied:
         return None
     if frontier.discovery_jobs or frontier.runnable or frontier.running:
@@ -71,6 +97,8 @@ async def handle_terminal(
         f"(build_trigger(..., build_id={build_id}, reactive=True)) to reset "
         "failed members and try again."
     )
+    if blocked:
+        reason = f"{blocked} {reason}"
     if not frontier.sealed:
         reason = (
             "The plan's static phase cannot be sealed (a root not expanded, or "
@@ -92,6 +120,55 @@ async def handle_terminal(
         # loudly rather than failing the tick.
         logger.error(f"Failed to skip blocked members of build {build_id}: {e}")
     return "failed"
+
+
+#: Per build, the task ids of the blocked members already warned about in
+#: this process: a tick passes many times over one frontier, and a lingering
+#: tick serves several builds. A build's entry is dropped when it ends here,
+#: and the oldest builds' when more than ``_WARNED_BUILDS_MAX`` are held.
+_warned_blocked: dict[str, set[str]] = {}
+_WARNED_BUILDS_MAX = 256
+
+
+def _warn_blocked_once(build_id: object, frontier: BuildFrontier) -> None:
+    """Log the frontier's blocked members, each once per build (per
+    process); the stall reason still names them all."""
+    warned = _warned_blocked.setdefault(str(build_id), set())
+    new = [m for m in frontier.blocked if m.task_id not in warned]
+    if new:
+        warned.update(m.task_id for m in new)
+        described = describe_blocked(frontier.model_copy(update={"blocked": new}))
+        logger.warning(f"Build {build_id}: {described}")
+    while len(_warned_blocked) > _WARNED_BUILDS_MAX:
+        _warned_blocked.pop(next(iter(_warned_blocked)))
+
+
+def _forget_blocked(build_id: object) -> None:
+    _warned_blocked.pop(str(build_id), None)
+
+
+def describe_blocked(frontier: BuildFrontier) -> str | None:
+    """A sentence naming the members the registry reports as blocked (the
+    frontier's ``blocked``, empty from an older registry), or None."""
+    if not frontier.blocked:
+        return None
+    references = [m for m in frontier.blocked if m.reason == "reference_incomplete"]
+    others = [m for m in frontier.blocked if m.reason != "reference_incomplete"]
+    parts = []
+    if references:
+        listed = ", ".join(
+            f"{m.body.get('__name', '?')} {m.task_id}" for m in references
+        )
+        parts.append(
+            f"{len(references)} completed task reference(s) whose task is no "
+            f"longer complete, which the registry never runs: {listed}. Make "
+            "the referenced output exist again, or depend on a task that "
+            "builds it."
+        )
+    if others:
+        listed = ", ".join(f"{m.task_id} ({m.reason or '?'})" for m in others)
+        parts.append(f"{len(others)} other blocked member(s): {listed}.")
+    return " ".join(parts)
 
 
 def _already_terminal(build_id: UUID, error: APIError) -> str:

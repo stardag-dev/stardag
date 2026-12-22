@@ -402,6 +402,7 @@ class TaskRef(Task[LoadedT], Generic[TaskT, LoadedT]):
         if use_store:
             stored = hydrate_from_store(self)
             if stored is not None:
+                self._refuse_reference(stored)
                 return typing.cast(TaskT, stored)
         if registry is None:
             # The registry this very reference was last hydrated from, if
@@ -480,6 +481,7 @@ class TaskRef(Task[LoadedT], Generic[TaskT, LoadedT]):
                     f"Cannot hydrate {self!r}: the registry is unavailable ({e})."
                 ) from e
             raise
+        self._refuse_reference(task)
         if not isinstance(task, self.task_class):
             raise TaskRefHydrationError(
                 f"Cannot hydrate {self!r}: the registry's body is a "
@@ -492,6 +494,20 @@ class TaskRef(Task[LoadedT], Generic[TaskT, LoadedT]):
                 f"{task.id}."
             )
         return task
+
+    def _refuse_reference(self, task: BaseTask) -> None:
+        """A ``TaskRef`` names the real class: a body that is a completed
+        task reference (a pin to a reference's instance) is refused."""
+        from stardag._core.completed_reference import is_reference
+
+        if is_reference(task):
+            raise TaskRefHydrationError(
+                f"Cannot hydrate {self!r}: the instance is a completed task "
+                f"reference ({_class_label(type(task))}), not a body of the "
+                "real task. A task reference names the real class: pin an "
+                "instance the real class registered, or use the completed "
+                "task reference itself."
+            )
 
     def _offline_message(self, error: Exception) -> str:
         reached = (

@@ -172,18 +172,19 @@ class TestRunnerAsyncDynamicDeps:
 
         ``async for`` consumes a generator's own exhaustion, so the only way
         this exception reaches the driver is from the body — e.g. a
-        ``complete()`` override raising it. Swallowing it would return
+        ``complete_aio()`` override raising it (the async driver checks with
+        ``complete_aio()``). Swallowing it would return
         ``None``, which the caller reads as a completed task and reports as
         such to the registry, losing the error entirely.
         """
         task = AsyncDynamicRangeSumTask(limit=5)
 
-        def _boom(self):
-            raise StopAsyncIteration("from complete()")
+        async def _boom(self):
+            raise StopAsyncIteration("from complete_aio()")
 
-        # Patch the *dependency* class, whose complete() the driver calls on
-        # each yielded batch, not the task under test.
-        monkeypatch.setattr(type(make_range(limit=5)), "complete", _boom)
+        # Patch the *dependency* class, whose complete_aio() the driver
+        # awaits on each yielded batch, not the task under test.
+        monkeypatch.setattr(type(make_range(limit=5)), "complete_aio", _boom)
 
         with pytest.raises(StopAsyncIteration):
             runner(task)

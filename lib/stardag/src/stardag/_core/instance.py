@@ -610,6 +610,10 @@ class SeenInstances:
     a later one with a different instance hash raises
     :class:`~stardag.exceptions.InstanceConflictError` naming the fields that
     differ between the two bodies and, when given, both construction paths.
+
+    A completed task reference (``sd.CompletedTaskReferenceABC``) is no
+    exception: a reference and the real task with its id, or two references
+    to one id, in one build conflict like any two constructions.
     """
 
     def __init__(self) -> None:
@@ -639,6 +643,8 @@ class SeenInstances:
             InstanceConflictError: ``task`` has the task id of an earlier
                 construction and a different instance hash.
         """
+        from stardag._core.completed_reference import is_reference
+
         seen = self._first.get(task.id)
         if seen is None:
             self._first[task.id] = (task, path)
@@ -652,17 +658,38 @@ class SeenInstances:
             paths_note = (
                 f" First reached via {first_path or '?'}; then via {path or '?'}."
             )
+        if is_reference(first) or is_reference(task):
+            message = (
+                f"Task {task.id} is constructed twice in one build: as "
+                f"{_construction_label(first)} and as "
+                f"{_construction_label(task)}. A completed task reference "
+                "(CompletedTaskReferenceABC) and another construction of the "
+                "same task id cannot be in one build. Use one or the other: "
+                "the reference when the task's class is gone, otherwise the "
+                f"real task (or Task.ref(...)).{paths_note}"
+            )
+        else:
+            message = (
+                f"Task {_class_label(task)} {task.id} is constructed twice in "
+                f"one build with different parameters ({', '.join(fields)}). A "
+                "build plans one instance per task id: the two constructions "
+                "ask for one completion in two ways. Pass the same values of "
+                "these (non-significant) fields to every construction, or make "
+                f"a field that should separate them significant.{paths_note}"
+            )
         raise InstanceConflictError(
-            f"Task {_class_label(task)} {task.id} is constructed twice in one "
-            f"build with different parameters ({', '.join(fields)}). A build "
-            "plans one instance per task id: the two constructions ask for one "
-            "completion in two ways. Pass the same values of these "
-            "(non-significant) fields to every construction, or make a field "
-            f"that should separate them significant.{paths_note}",
+            message,
             task_id=str(task.id),
             fields=fields,
             paths=(first_path, path),
         )
+
+
+def _construction_label(task: "BaseTask") -> str:
+    from stardag._core.completed_reference import is_reference
+
+    label = _class_label(task)
+    return f"{label} (a completed task reference)" if is_reference(task) else label
 
 
 def body_diff(a: Any, b: Any, prefix: str = "") -> list[str]:

@@ -8,6 +8,109 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ### SDK
 
+- **New: `sd.CompletedTaskReferenceABC`, completed task references**
+  (STA-191). Depend on a task that was built (here or elsewhere) by its task
+  id, with unchanged downstream ids, when the class that produced it is gone
+  or no longer validates its stored body. `MyTask.ref(...)` rebuilds the real task and
+  so needs its class; a completed task reference does not. A subclass
+  implements `complete()` (or `complete_aio()`), and optionally `load()` by
+  also subclassing `sd.LoadableTask[T]`, which makes it fit
+  `sd.TaskLoads[T]`. Its id is `task_id`; every other field (`description`,
+  and any the subclass adds) is kept in the instance body only. It is an
+  ordinary task class, so workers rehydrate it from its body; no pickled
+  types, unlike `AliasTask`.
+- **New: `sd.CompletedExternalTaskABC`, external tasks** (STA-191). An
+  asset another system produces, as an ordinary task: its parameters (a
+  URI, a table name) identify it and give its id. It has no upstreams and
+  is never run (`sd.TaskNotRunnableError`). A subclass implements
+  `_complete()` (or `_complete_aio()`); the final `complete()` raises
+  `sd.ExternalTaskIncompleteError` when the asset is missing, so a build
+  fails at discovery, before anything depending on it runs (one yielded from
+  a `run()` fails the yielding task). A subclass whose `complete()` is not
+  the ABC's (overridden, or another task class listed first) is refused at
+  construction. Loadable by also subclassing `sd.LoadableTask[T]`.
+  `stardag tasks check` reports a missing one as not complete, and
+  `stardag build --dry-run` lists incomplete external tasks and references
+  as failing the build.
+- A reference is never run. Every build path treats it as a leaf and
+  checks it before registering or running anything; an incomplete one fails
+  the build up front with `sd.ReferenceIncompleteError`, naming each
+  incomplete reference. `run()` raises `sd.TaskNotRunnableError`. A
+  reference given as a build root is only checked, never registered as a
+  root; a build of complete references only has nothing to do. An
+  incomplete reference root is a discovery failure: with
+  `raise_on_failure=False` or `fail_mode=CONTINUE` the resident and
+  sequential builds return a `FAILURE` summary, with no build created.
+- **A reference completes only a task no real class registered.** The
+  registry accepts a reference's own check as the task's completion only
+  for a task whose identity no real task class registered. On a task a real
+  class registered and the registry does not hold completed, the build
+  fails right after registration, before any work, with
+  `sd.ReferenceBlockedError`. `allow_reference_completion=True` (on
+  `sd.build` / `build_aio`, the sequential builds, `sd.register`, the
+  Prefect builds and `StardagApp.build_trigger`) accepts the reference's
+  check for that build; it is sent on build creation only when true. A
+  resume keeps the build's own value; passing true for a build created
+  without it raises `ValueError`.
+- **References are static only.** Declare one in a `requires()` or pass
+  it as a build root. A `run()` that yields a reference fails that task
+  with `sd.ReferenceYieldedError` (also a `TypeError`): every driver
+  (resident, sequential, process pool, Prefect, Modal workers) checks the
+  yielded batch before any completeness check of the yield. One reached
+  deeper, through the closure of a yielded task (a `Task.ref` included),
+  is refused by the yield's discovery walk unless the same reference is a
+  registered member of the build's static plan; a different construction
+  of its id still raises `InstanceConflictError`, and a reference root is
+  not a member (it is only checked). Static registration ends before
+  anything runs, so this does not depend on build order. A Modal worker and
+  a process-pool subprocess do not know the static plan and refuse every
+  reference a yield reaches. External tasks stay yieldable.
+  - Known gap: a complete yielded task is registered unexpanded, so a
+    reference in its closure is not checked if a later discovery (the
+    task having been invalidated) expands it.
+- Prefect records an execution's failure as `str(error)`, as its task runs
+  already did, for the new failure paths too (a dynamic task failing at its
+  yield).
+- `build_trigger` checks its reference roots on an event loop of its own,
+  so an async-only reference root works from a caller with a loop running.
+- The Modal async-generator driver and the Prefect build check yielded and
+  static tasks with `complete_aio()`, so async-only tasks (an external task
+  implementing only `_complete_aio()`) work there.
+- Prefect: a dynamic task that fails at its yield (a yielded reference, a
+  missing external task, a generator that raised) fails its execution and
+  the build, and a registration failure after the build opened fails the
+  build; neither is left running.
+- `sd.register` refuses a completed task reference among its tasks, so its
+  result stays one handle per given task.
+- A completed task reference and the real task it names, or two
+  references to one id, in one build fail it with `InstanceConflictError`,
+  like any two constructions of one task id; the message says to use one or
+  the other. Different builds may use different constructions.
+- A `TaskRef` pinned to a completed task reference's instance is refused at
+  hydration: a `TaskRef` names the real class.
+- The reactive tick reads the frontier's new `blocked` list (empty from an
+  older registry): a reference whose task was invalidated after it
+  registered is logged, and named in the reason of a build that stalls on
+  it.
+- **Needs a registry that supports references.** A reference is registered
+  with a new `is_reference` flag on its registration item; an older
+  registry refuses it (or `allow_reference_completion`), and the build fails
+  with `sd.ReferencesUnsupportedError` (upgrade the registry). The flag is only
+  sent for a reference, so builds without references are unchanged and keep
+  working against an older registry.
+- An unpinned instance choice never picks an instance registered by a
+  reference (its body is the reference's, not the task's): `from_registry`,
+  unpinned `Task.ref` hydration, `stardag tasks ref` (also with
+  `--instance newest`) and `stardag tasks check` skip them, reading the
+  instance's new `is_reference` field (false from an older registry). A task
+  with only reference instances fails with an error saying its own body was
+  never registered. `stardag tasks show` marks reference instances.
+- The in-memory test registry follows the registry's reference rules: a
+  reference never conflicts with the referenced task's identity, a
+  malformed reference item is refused, and a reference whose task is not
+  complete is reported in the frontier's `blocked` list, never runnable.
+- `AliasTask`'s deprecation now points at completed task references for the
+  case it was meant for, a referenced class that is gone.
 - **A `.stardag/config.toml` directly in a home directory is never taken for
   a project config.** With `HOME` overridden -- a common way to isolate a
   tool from its user config -- the real home's `~/.stardag/config.toml` no

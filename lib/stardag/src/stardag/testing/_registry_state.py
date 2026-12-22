@@ -117,6 +117,8 @@ class BuildRow:
     created_at: datetime | None = None
     #: Registers and runs nothing: created "pending", ends "registered".
     plan_only: bool = False
+    #: A reference's observation completes a task a real class registered.
+    allow_reference_completion: bool = False
     #: Bumped on build-level lifecycle events only (created, resumed,
     #: completed/failed/cancelled/exit-early) — mirrors the server's
     #: ``Build.last_active_at`` (models/build.py), which "GET /builds"
@@ -158,6 +160,9 @@ class TaskRow:
     #: Created by ``add_instance`` (a test seeding a body), which cannot
     #: know the output URI: the first registration of the task supplies it.
     seeded: bool = False
+    #: Created by a completed task reference's item: its identity columns
+    #: are the reference class's, overwritten by the first real item.
+    identity_provisional: bool = False
 
 
 @dataclass
@@ -169,6 +174,8 @@ class InstanceRow:
     task_id: str
     body: dict[str, Any]
     expanded: bool = False
+    #: Registered by a completed task reference: never scheduled.
+    is_reference: bool = False
     # upstream instance id -> is_dynamic
     upstreams: dict[UUID, bool] = field(default_factory=dict)
 

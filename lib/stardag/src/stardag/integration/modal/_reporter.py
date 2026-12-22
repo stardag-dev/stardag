@@ -35,6 +35,7 @@ from uuid import UUID
 import modal
 
 from stardag import BaseTask, TaskStruct, flatten_task_struct
+from stardag._core.completed_reference import refuse_yielded_references
 from stardag.build._deployment import own_deployment_id
 from stardag.build._registration import send_yield, walk_aio, yield_batches
 from stardag.build._task_modules import (
@@ -379,7 +380,11 @@ class _WorkerLifecycleReporter:
                 "plan's own deployment."
             )
         children = flatten_task_struct(task_struct)
-        walk = asyncio.run(walk_aio(children, registry=self.registry))
+        # The drivers refuse these first; this covers any other caller.
+        refuse_yielded_references(self.task, children)
+        walk = asyncio.run(
+            walk_aio(children, registry=self.registry, yielded_by=self.task)
+        )
         self._warn_uncovered(walk.incomplete)
         send_yield(
             self.registry,

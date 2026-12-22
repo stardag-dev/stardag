@@ -25,9 +25,13 @@ from dataclasses import dataclass, replace
 from uuid import UUID
 
 from stardag import BaseTask, TaskStruct, flatten_task_struct
-from stardag._core.instance import extend_path
+from stardag._core.completed_reference import refuse_yielded_references
+from stardag._core.instance import SeenInstances, extend_path
 from stardag._core.task_ref import resolve_refs_aio
 from stardag.build._base import (
+    discovery_failure_summary,
+    raises_discovery_failure,
+    references_only_summary,
     BuildContext,
     BuildExitStatus,
     BuildStopped,
@@ -50,7 +54,14 @@ from stardag.build._concurrency import (
     ConcurrencyLimiter,
     build_concurrency_limiter,
 )
-from stardag.build._registration import Walk, walk_aio, yield_batches
+from stardag.build._registration import (
+    Walk,
+    drop_reference_roots_aio,
+    seen_with_reference_roots,
+    static_reference_ids,
+    walk_aio,
+    yield_batches,
+)
 from stardag.build._session import (
     ClaimRenewal,
     LimitKeySelector,
@@ -121,6 +132,7 @@ async def build_aio(
     description: str | None = None,
     raise_on_failure: bool = True,
     plan_only: bool = False,
+    allow_reference_completion: bool = False,
 ) -> BuildSummary:
     """Build tasks concurrently using hybrid async/thread/process execution.
 
@@ -171,6 +183,15 @@ async def build_aio(
             supports it, and always raises on a registry failure
             (``on_registry_failure`` does not apply); cannot resume. See
             :func:`stardag.register`.
+        allow_reference_completion: Let a completed task reference's own
+            ``complete()`` complete the task it names even when a real task
+            class registered that task and the registry does not hold it
+            COMPLETED. By default the registry accepts a reference's check
+            only for a task no real class registered, and the build fails
+            up front (:class:`~stardag.exceptions.ReferenceBlockedError`).
+            Needs a registry that supports references. Stored on a new
+            build; a resume keeps the build's own, and True for a build
+            created without it raises ``ValueError``.
 
     Returns:
         BuildSummary with status, task counts and build id. ``STOPPED``
@@ -189,6 +210,7 @@ async def build_aio(
             settings=settings,
             description=description,
             max_concurrent_discover=max_concurrent_discover,
+            allow_reference_completion=allow_reference_completion,
         )
         return result.summary()
     roots = [tasks] if isinstance(tasks, BaseTask) else list(tasks)
@@ -213,8 +235,24 @@ async def build_aio(
         )
         checked_settings = {}
     with resident_settings(checked_settings):
+        # A completed task reference is checked, never sent as a root;
+        # under the build's settings, as every other completion check.
+        given = roots
+        try:
+            seen = seen_with_reference_roots(roots)
+            roots = await drop_reference_roots_aio(
+                roots, max_concurrent=max_concurrent_discover
+            )
+        except Exception as e:
+            # A discovery failure, under the same policy as the walk's.
+            if raises_discovery_failure(fail_mode, raise_on_failure):
+                raise
+            return discovery_failure_summary(e)
+        if given and not roots:
+            return references_only_summary(given)
         engine = _ResidentEngine(
             roots,
+            seen=seen,
             task_executor=task_executor or _default_executor(),
             fail_mode=fail_mode,
             session=ResidentSession(
@@ -223,6 +261,7 @@ async def build_aio(
                 claim_config=claim_config,
                 settings=checked_settings,
                 limit_key_selector=limit_key_selector,
+                allow_reference_completion=allow_reference_completion,
             ),
             max_concurrent_discover=max_concurrent_discover,
             register_all=register_all,
@@ -254,8 +293,12 @@ class _ResidentEngine:
         register_all: bool,
         limiter: ConcurrencyLimiter,
         raise_on_failure: bool = True,
+        seen: SeenInstances | None = None,
     ) -> None:
         self.roots = roots
+        # Seeded with the build's completed task reference roots (see
+        # ``seen_with_reference_roots``).
+        self.seen = seen
         self.executor = task_executor
         self.fail_mode = fail_mode
         self.session = session
@@ -265,6 +308,9 @@ class _ResidentEngine:
         self.count = TaskCount()
         self.states: dict[UUID, TaskExecutionState] = {}
         self.walk: Walk | None = None
+        # The references the static walk registered as members: a yield's
+        # walk may reach these again (never yield them directly), no other.
+        self.static_references: frozenset[UUID] = frozenset()
         self.executing: set[UUID] = set()
         self.pending: dict[UUID, asyncio.Task] = {}
         self.renewals: dict[UUID, ClaimRenewal] = {}
@@ -303,6 +349,7 @@ class _ResidentEngine:
         or an unstable body fails here, with no build created for it."""
         walk = await walk_aio(
             self.roots,
+            seen=self.seen,
             max_concurrent_discover=self.max_concurrent_discover,
             # The round trip guards registry rehydration; nothing is
             # registered without a registry.
@@ -311,6 +358,7 @@ class _ResidentEngine:
             registry=self.session.registry,
         )
         self.walk = walk
+        self.static_references = static_reference_ids(walk)
         self._add_walk(walk)
 
     async def discover_dynamic(self, parent: BaseTask, deps: list[BaseTask]) -> list:
@@ -326,6 +374,8 @@ class _ResidentEngine:
             prior=self.walk,
             root_path=parent_path,
             registry=self.session.registry,
+            yielded_by=parent,
+            static_references=self.static_references,
         )
         known = {t.id for t in self.walk.order}
         _merge(self.walk, walk)
@@ -509,6 +559,8 @@ class _ResidentEngine:
         # Dynamic dependencies.
         deps = flatten_task_struct(result)
         try:
+            # References are static only: yielding one fails the task.
+            refuse_yielded_references(task, deps)
             batches = await self.discover_dynamic(task, deps)
             if not reports:
                 await self.session.send_yield(task, state.execution_id, batches)

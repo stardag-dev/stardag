@@ -31,10 +31,14 @@ from typing import Any, Literal
 from uuid import UUID
 
 from stardag import BaseTask, TaskStruct, flatten_task_struct
+from stardag._core.completed_reference import refuse_yielded_references
 from stardag._core.base_task import _has_custom_run, _has_custom_run_aio
-from stardag._core.instance import extend_path
+from stardag._core.instance import SeenInstances, extend_path
 from stardag._core.task_ref import resolve_refs, resolve_refs_aio
 from stardag.build._base import (
+    discovery_failure_summary,
+    raises_discovery_failure,
+    references_only_summary,
     BuildContext,
     BuildExitStatus,
     BuildStopped,
@@ -47,7 +51,15 @@ from stardag.build._base import (
     handle_registry_error,
     in_process_executor_details,
 )
-from stardag.build._registration import Walk, walk_aio, yield_batches
+from stardag.build._registration import (
+    Walk,
+    drop_reference_roots,
+    drop_reference_roots_aio,
+    seen_with_reference_roots,
+    static_reference_ids,
+    walk_aio,
+    yield_batches,
+)
 from stardag.build._session import LimitKeySelector, ResidentSession, failure_message
 from stardag.build._settings import (
     SettingsError,
@@ -180,8 +192,12 @@ class _SequentialEngine:
         register_all: bool,
         max_concurrent_discover: int,
         raise_on_failure: bool = True,
+        seen: SeenInstances | None = None,
     ) -> None:
         self.roots = roots
+        # Seeded with the build's completed task reference roots (see
+        # ``seen_with_reference_roots``).
+        self.seen = seen
         self.raise_on_failure = raise_on_failure
         # Every task failure in order (the deepest first: the one that
         # raised), and why the registry stopped the build, once it has.
@@ -194,6 +210,7 @@ class _SequentialEngine:
         self.max_concurrent_discover = max_concurrent_discover
         self.count = TaskCount()
         self.walk = Walk(roots=roots)
+        self.static_references: frozenset[UUID] = frozenset()
         self.tasks: dict[UUID, BaseTask] = {}
         self.completed: set[UUID] = set()
         self.failed: set[UUID] = set()
@@ -282,6 +299,8 @@ class _SequentialEngine:
             prior=self.walk,
             root_path=parent_path,
             registry=self.session.registry,
+            yielded_by=parent,
+            static_references=self.static_references,
         )
         self._add(walk)
         return (
@@ -315,6 +334,8 @@ class _SequentialEngine:
                 result = await self.runner.start(task)
                 while (yielded := await self.runner.step(result)) is not _DONE:
                     deps = flatten_task_struct(typing.cast(TaskStruct, yielded))
+                    # References are static only: yielding one fails the task.
+                    refuse_yielded_references(task, deps)
                     batches, deps = await self._walk_more(task, deps)
                     await self.session.send_yield(task, execution_id, batches)
                     for dep in deps:
@@ -339,12 +360,16 @@ class _SequentialEngine:
         try:
             walk = await walk_aio(
                 self.roots,
+                seen=self.seen,
                 max_concurrent_discover=self.max_concurrent_discover,
                 check_stability=session.enabled,
                 register_all=self.register_all,
                 registry=session.registry,
             )
             self.walk.seen = walk.seen
+            # The references the static walk registered as members: a yield's
+            # walk may reach these again (never yield them directly).
+            self.static_references = static_reference_ids(walk)
             self._add(walk)
             await session.open(
                 self.roots, resume_build_id=resume_build_id, description=description
@@ -456,6 +481,7 @@ def _session(
     claim_config: ClaimConfig | None,
     settings: dict[str, str],
     limit_key_selector: LimitKeySelector | None,
+    allow_reference_completion: bool = False,
 ) -> ResidentSession:
     return ResidentSession(
         registry if registry is not None else registry_provider.get(),
@@ -463,6 +489,7 @@ def _session(
         claim_config=claim_config,
         settings=settings,
         limit_key_selector=limit_key_selector,
+        allow_reference_completion=allow_reference_completion,
     )
 
 
@@ -480,6 +507,7 @@ def build_sequential(
     description: str | None = None,
     max_concurrent_discover: int = 16,
     raise_on_failure: bool = True,
+    allow_reference_completion: bool = False,
 ) -> BuildSummary:
     """Build tasks sequentially, from synchronous code (for debugging).
 
@@ -500,15 +528,33 @@ def build_sequential(
             e, "Could not read the resumed build's settings", on_registry_failure
         )
         checked = {}
+    # A completed task reference is checked, never sent as a root; under the
+    # build's settings, as every other completion check.
+    given = roots
+    try:
+        seen = seen_with_reference_roots(roots)
+        with resident_settings(checked):
+            roots = drop_reference_roots(roots)
+    except SettingsError:
+        raise
+    except Exception as e:
+        # A discovery failure, under the same policy as the walk's.
+        if raises_discovery_failure(fail_mode, raise_on_failure):
+            raise
+        return discovery_failure_summary(e)
+    if given and not roots:
+        return references_only_summary(given)
     caller = _CallerThread()
     engine = _SequentialEngine(
         roots,
+        seen=seen,
         session=_session(
             registry,
             on_registry_failure=on_registry_failure,
             claim_config=claim_config,
             settings=checked,
             limit_key_selector=limit_key_selector,
+            allow_reference_completion=allow_reference_completion,
         ),
         runner=_SyncRunner(caller, dual_run_default),
         fail_mode=fail_mode,
@@ -600,6 +646,7 @@ async def build_sequential_aio(
     description: str | None = None,
     max_concurrent_discover: int = 16,
     raise_on_failure: bool = True,
+    allow_reference_completion: bool = False,
 ) -> BuildSummary:
     """Build tasks sequentially from async code (for debugging).
 
@@ -624,6 +671,9 @@ async def build_sequential_aio(
         max_concurrent_discover: Completion checks in flight while walking.
         raise_on_failure: In ``FAIL_FAST`` mode, re-raise the failure's
             exception (default); False returns the ``FAILURE`` summary.
+        allow_reference_completion: Accept a completed task reference's own
+            check as its task's completion, also for a task a real class
+            registered (see :func:`stardag.build`).
     """
     roots = _roots(tasks)
     registry = registry if registry is not None else registry_provider.get()
@@ -637,14 +687,34 @@ async def build_sequential_aio(
             e, "Could not read the resumed build's settings", on_registry_failure
         )
         checked = {}
+    # A completed task reference is checked, never sent as a root; under the
+    # build's settings, as every other completion check.
+    given = roots
+    try:
+        seen = seen_with_reference_roots(roots)
+        with resident_settings(checked):
+            roots = await drop_reference_roots_aio(
+                roots, max_concurrent=max_concurrent_discover
+            )
+    except SettingsError:
+        raise
+    except Exception as e:
+        # A discovery failure, under the same policy as the walk's.
+        if raises_discovery_failure(fail_mode, raise_on_failure):
+            raise
+        return discovery_failure_summary(e)
+    if given and not roots:
+        return references_only_summary(given)
     engine = _SequentialEngine(
         roots,
+        seen=seen,
         session=_session(
             registry,
             on_registry_failure=on_registry_failure,
             claim_config=claim_config,
             settings=checked,
             limit_key_selector=limit_key_selector,
+            allow_reference_completion=allow_reference_completion,
         ),
         runner=_AsyncRunner(sync_run_default),
         fail_mode=fail_mode,

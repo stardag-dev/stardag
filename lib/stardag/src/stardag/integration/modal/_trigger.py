@@ -15,6 +15,8 @@ the app discovers locally (``reactive_discovery="local"``).
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import logging
 import typing
 from uuid import UUID
@@ -27,8 +29,19 @@ from stardag._core.task_ref import (
     contains_refs,
     resolve_refs,
 )
-from stardag.build._registration import new_id
-from stardag.build._settings import resolve_settings, validate_settings
+from stardag._core.completed_reference import is_reference
+from stardag.build._registration import (
+    drop_reference_roots_aio,
+    new_id,
+    seen_with_reference_roots,
+    walk_aio,
+)
+from stardag.build._session import refuse_reference_completion_change
+from stardag.build._settings import (
+    resident_settings,
+    resolve_settings,
+    validate_settings,
+)
 from stardag.build._task_modules import TaskModulesError
 from stardag.integration.modal._bootstrap import (
     ReactiveDiscovery,
@@ -79,6 +92,43 @@ def _hydrate_for_spawn(
             "the registry it creates the build in."
         )
     return resolve_refs(tasks, registry)
+
+
+def _checked_without_reference_roots(
+    task_list: list[BaseTask],
+    *,
+    settings: typing.Mapping[str, str] | None,
+    registry: typing.Any,
+) -> list[BaseTask]:
+    """The roots without their completed task references, each checked
+    complete, under the build's settings.
+
+    The deployed side never sees a reference root, so its walk cannot catch
+    a reference root beside another construction of its task id; the walk
+    of the remaining roots runs here too, seeded with the reference roots,
+    and raises :class:`~stardag.exceptions.InstanceConflictError` as a
+    build would. Only for a trigger holding reference roots: the settings
+    guard and the walk cost nothing otherwise.
+    """
+
+    async def check() -> list[BaseTask]:
+        seen = seen_with_reference_roots(task_list)
+        without = await drop_reference_roots_aio(task_list)
+        if not without:
+            raise ValueError(
+                "Nothing to build: every root is a completed task reference, "
+                "and each is complete."
+            )
+        await walk_aio(without, seen=seen, registry=registry)
+        return without
+
+    # The settings are process environment, so the thread sees them. The
+    # checks run in a thread of their own, on its own loop: build_trigger is
+    # sync and may be called from code with an event loop running, where an
+    # async-only reference's sync complete() refuses to run.
+    with resident_settings(settings):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, check()).result()
 
 
 class BuildTriggerResult(typing.NamedTuple):
@@ -172,6 +222,7 @@ class _Triggering:
         reactive: bool = False,
         tick_kwargs: dict[str, typing.Any] | None = None,
         settings: typing.Mapping[str, str] | None = None,
+        allow_reference_completion: bool = False,
     ) -> BuildTriggerResult:
         """Trigger a build with a registry build id minted at the trigger.
 
@@ -204,13 +255,19 @@ class _Triggering:
                 ``MODAL_*`` keys are refused. Omitted on a re-trigger
                 (``build_id``), the build's active plan's settings are
                 reused; ``{}`` explicitly means none.
+            allow_reference_completion: Accept a completed task reference's
+                own check as its task's completion, also for a task a real
+                class registered (see :func:`stardag.build`). Stored on a
+                new build; a re-trigger (``build_id``) keeps the build's own,
+                and passing True for a build created without it raises
+                ``ValueError``.
 
         Returns:
             BuildTriggerResult with the build id and the spawned call.
         """
         checked_settings = validate_settings(settings)
         merged_kwargs = dict(build_kwargs or {})
-        for reserved in ("resume_build_id", "settings"):
+        for reserved in ("resume_build_id", "settings", "allow_reference_completion"):
             if reserved in merged_kwargs:
                 raise TypeError(
                     f"build_kwargs must not contain {reserved!r}; pass it to "
@@ -270,6 +327,16 @@ class _Triggering:
         if build_id is not None and settings is None and not is_noop_registry(registry):
             checked_settings = resolve_settings(registry, build_id, None)
             settings_known = True
+        if any(is_reference(t) for t in task_list):
+            tasks = task_list = _checked_without_reference_roots(
+                task_list, settings=checked_settings, registry=registry
+            )
+        if (
+            build_id is not None
+            and allow_reference_completion
+            and not is_noop_registry(registry)
+        ):
+            refuse_reference_completion_change(registry.build_get(build_id))
         executor_metadata = self._build_executor_metadata(reactive=reactive)
         if build_id is None:
             build_id = registry.build_create(
@@ -277,6 +344,15 @@ class _Triggering:
                 build_id=new_id(),
                 description=description,
                 executor_metadata=executor_metadata,
+                # Only when set: a registry predating references refuses it.
+                **(
+                    typing.cast(
+                        dict[str, typing.Any],
+                        {"allow_reference_completion": True},
+                    )
+                    if allow_reference_completion
+                    else {}
+                ),
             ).id
         elif not is_noop_registry(registry):
             # Un-terminal a re-triggered build (a no-op on a running one).

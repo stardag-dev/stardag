@@ -40,13 +40,21 @@ from uuid import UUID
 import uuid6
 
 from stardag._core.base_task import BaseTask, TaskStruct, flatten_task_struct
+from stardag._core.completed_reference import is_reference
 from stardag._core.task_ref import resolve_refs_aio
 from stardag._core.instance import (
     SeenInstances,
     check_serialization_stability,
     extend_path,
 )
-from stardag.exceptions import APIError, StardagError
+from stardag.exceptions import (
+    APIError,
+    ExternalTaskIncompleteError,
+    ReferenceBlockedError,
+    ReferenceIncompleteError,
+    ReferenceYieldedError,
+    StardagError,
+)
 from stardag.registry import PlanInfo, RegistrationItem, RegistryABC
 from stardag.target._freshness import begin_observation
 
@@ -108,7 +116,18 @@ def registration_item(
     observed_complete: bool,
     observed_at: datetime,
 ) -> RegistrationItem:
-    """The registration item of one task object (one instance)."""
+    """The registration item of one task object (one instance).
+
+    A completed task reference is always sent as a complete leaf
+    (``declared_upstreams=[]``, ``observed_complete=True``) flagged
+    ``is_reference``, whatever the caller passed: the registry refuses a
+    reference item in any other shape, and the walk has already refused an
+    incomplete one (:class:`~stardag.exceptions.ReferenceIncompleteError`).
+    """
+    reference = is_reference(task)
+    if reference:
+        declared_upstreams = []
+        observed_complete = True
     return RegistrationItem(
         task_id=str(task.id),
         task_namespace=task.get_namespace(),
@@ -122,7 +141,98 @@ def registration_item(
         else [str(dep.instance_hash) for dep in declared_upstreams],
         observed_complete=observed_complete,
         observed_at=observed_at,
+        is_reference=reference,
     )
+
+
+# -----------------------------------------------------------------------------
+# Reference roots
+# -----------------------------------------------------------------------------
+
+
+def static_reference_ids(walk: Walk) -> frozenset[UUID]:
+    """The task ids of the completed task references ``walk`` (a build's
+    static walk) reached, so registered as members. Reference roots are not
+    among them: they are checked and dropped before the walk, never
+    registered."""
+    return frozenset(t.id for t in walk.order if is_reference(t))
+
+
+def seen_with_reference_roots(roots: Sequence[BaseTask]) -> SeenInstances:
+    """A :class:`~stardag._core.instance.SeenInstances` holding the completed
+    task references among ``roots``.
+
+    Reference roots are checked and dropped before the walk (they are never
+    sent as roots), so the walk would not see them; a build entry point
+    seeds the walk with this instead, so a reference root and another
+    construction of its task id -- another reference root, or the real task
+    anywhere in the walk -- conflict as any two constructions do.
+
+    Raises:
+        InstanceConflictError: Two reference roots name one task id with
+            different instances.
+    """
+    seen = SeenInstances()
+    for root in roots:
+        if is_reference(root):
+            seen.observe(root, extend_path(None, root))
+    return seen
+
+
+def _without_reference_roots(
+    roots: Sequence[BaseTask], complete: Sequence[bool]
+) -> list[BaseTask]:
+    references = [r for r in roots if is_reference(r)]
+    incomplete = sorted(
+        {r.id: r for r, done in zip(references, complete) if not done}.values()
+    )
+    if incomplete:
+        raise ReferenceIncompleteError(
+            [(type(t).__name__, str(t.id)) for t in incomplete]
+        )
+    return [r for r in roots if not is_reference(r)]
+
+
+async def drop_reference_roots_aio(
+    roots: Sequence[BaseTask],
+    *,
+    max_concurrent: int = DEFAULT_MAX_CONCURRENT_DISCOVER,
+) -> list[BaseTask]:
+    """The roots that are not completed task references, after checking
+    that every reference among them is complete.
+
+    A reference has nothing to build, and the registry takes a build's
+    roots unexpanded while a reference is always sent as an expanded leaf,
+    so a reference is never sent as a root: a build entry point checks it
+    here and drops it. A build left with no roots has nothing to do.
+
+    Raises:
+        ReferenceIncompleteError: A reference among the roots is not
+            complete (all of them are named). Nothing has been registered.
+    """
+    references = [r for r in roots if is_reference(r)]
+    if not references:
+        return list(roots)
+    # A dropped root is never checked again: its answer must be fresh, not a
+    # warm cache's (see ``stardag.target._freshness``).
+    begin_observation()
+    semaphore = asyncio.Semaphore(max(1, max_concurrent))
+
+    async def check(task: BaseTask) -> bool:
+        async with semaphore:
+            return await task.complete_aio()
+
+    complete = await asyncio.gather(*(check(r) for r in references))
+    return _without_reference_roots(roots, complete)
+
+
+def drop_reference_roots(roots: Sequence[BaseTask]) -> list[BaseTask]:
+    """The sync form of :func:`drop_reference_roots_aio`."""
+    references = [r for r in roots if is_reference(r)]
+    if not references:
+        return list(roots)
+    begin_observation()
+    return _without_reference_roots(roots, [r.complete() for r in references])
 
 
 # -----------------------------------------------------------------------------
@@ -249,6 +359,9 @@ async def walk_aio(
     root_path: str | None = None,
     check_stability: bool = True,
     registry: RegistryABC | None = None,
+    report_incomplete_leaves: bool = False,
+    yielded_by: BaseTask | None = None,
+    static_references: Collection[UUID] = frozenset(),
 ) -> Walk:
     """Walk ``roots``' DAG under the current scope; see the module docstring.
 
@@ -267,6 +380,21 @@ async def walk_aio(
             (a yielding parent), for conflict messages.
         check_stability: Run the serialization round trip once per distinct
             instance.
+        report_incomplete_leaves: Record an incomplete completed task
+            reference or a missing external task as not complete instead of
+            raising (a dry run that shows the plan); never for a build.
+        yielded_by: The task whose yield this walk discovers. A completed
+            task reference the walk reaches then raises
+            :class:`~stardag.exceptions.ReferenceYieldedError` unless its
+            task id is in ``static_references``: references are static
+            only. The walk stops at complete tasks, so a reference under a
+            complete yielded task is never reached.
+        static_references: With ``yielded_by``, the task ids of the
+            references the build's static walk registered as members (see
+            :func:`static_reference_ids`), which a yield's walk may reach
+            again; the walk's shared ``seen`` still refuses a different
+            construction of one. Static registration ends before anything
+            runs, so the answer does not depend on build order.
         registry: Where a ``TaskRef`` among the roots, or returned by a
             ``requires()``, is hydrated from. Default: the configured
             registry. The walk's ``roots`` are the hydrated tasks: a caller
@@ -276,6 +404,11 @@ async def walk_aio(
         InstanceConflictError: Two constructions of one task id differ.
         UnstableSerializationError: An instance body is not a fixed point.
         RequiresError: A task's ``requires()`` raised.
+        ReferenceIncompleteError: A completed task reference the walk
+            reached is not complete (all of them are named). Nothing has
+            been registered or run.
+        ReferenceYieldedError: With ``yielded_by``, the walk reached a
+            completed task reference.
 
     A completion check that raises (the target backend is unreachable)
     propagates as itself: an outage, not a verdict on the task.
@@ -292,8 +425,18 @@ async def walk_aio(
     lock = asyncio.Lock()
     visited: set[UUID] = set()
     semaphore = asyncio.Semaphore(max(1, max_concurrent_discover))
+    # Every completed task reference the walk checked and found incomplete.
+    incomplete_references: list[BaseTask] = []
 
     async def visit(task: BaseTask, parent_path: str | None) -> None:
+        if (
+            yielded_by is not None
+            and is_reference(task)
+            and task.id not in static_references
+        ):
+            raise ReferenceYieldedError(
+                type(yielded_by).__name__, type(task).__name__, str(task.id)
+            )
         path = extend_path(parent_path, task)
         async with lock:
             first = walk.seen.observe(task, path)
@@ -308,9 +451,21 @@ async def walk_aio(
         # completion the world no longer has (S28). Structure (``deps``) is
         # reused -- within a scope it is deterministic; completion is not.
         async with semaphore:
-            complete = await task.complete_aio()
+            try:
+                complete = await task.complete_aio()
+            except ExternalTaskIncompleteError:
+                if not report_incomplete_leaves:
+                    raise
+                complete = False
         walk.observed_at[task.id] = _now()
         walk.complete[task.id] = complete
+        if is_reference(task):
+            # A leaf, never expanded nor run; an incomplete one fails the
+            # walk below, once every reference has been checked.
+            walk.deps[task.id] = []
+            if not complete:
+                incomplete_references.append(task)
+            return
         if complete and not register_all:
             return
         if prior is not None and task.id in prior.deps:
@@ -325,6 +480,13 @@ async def walk_aio(
         await run_concurrently([partial(visit, dep, path) for dep in deps])
 
     await run_concurrently([partial(visit, root, root_path) for root in root_list])
+    if incomplete_references and not report_incomplete_leaves:
+        raise ReferenceIncompleteError(
+            [
+                (type(t).__name__, str(t.id))
+                for t in sorted(incomplete_references, key=lambda t: str(t.id))
+            ]
+        )
 
     emitted: set[UUID] = set()
 
@@ -424,6 +586,8 @@ async def register_plan_aio(
         APIError: A refusal (``root_instance_conflict``,
             ``instance_conflict``, ``plan_superseded``,
             ``deployment_not_current``, ...).
+        ReferenceBlockedError: The walk holds completed task references the
+            registry reports blocked (see :func:`raise_on_blocked_references_aio`).
     """
     plan = await registry.plan_create_aio(
         build_id,
@@ -439,7 +603,34 @@ async def register_plan_aio(
         retry_failed=retry_failed,
         chunk_size=chunk_size,
     )
-    return await registry.plan_seal_aio(plan.id)
+    sealed = await registry.plan_seal_aio(plan.id)
+    if any(is_reference(t) for t in walk.order):
+        await raise_on_blocked_references_aio(registry, build_id)
+    return sealed
+
+
+async def raise_on_blocked_references_aio(
+    registry: RegistryABC, build_id: UUID
+) -> None:
+    """Fail fast on references the registry will not count as complete.
+
+    The registry completes a task from a reference's observation only when
+    no real task class registered it, or the build allows it
+    (``allow_reference_completion``); otherwise the reference member is
+    reported ``blocked`` (``reference_incomplete``) and nothing downstream
+    of it can run. Checked once, right after the static phase and before
+    any work, from the build's frontier; an older registry serves no
+    ``blocked`` list, and nothing is raised.
+
+    Raises:
+        ReferenceBlockedError: Naming each blocked reference.
+    """
+    frontier = await registry.build_get_frontier_aio(build_id)
+    blocked = [m for m in frontier.blocked if m.reason == "reference_incomplete"]
+    if blocked:
+        raise ReferenceBlockedError(
+            [(str(m.body.get("__name", "?")), m.task_id) for m in blocked]
+        )
 
 
 # -----------------------------------------------------------------------------

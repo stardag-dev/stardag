@@ -4,6 +4,9 @@ This module provides exception classes for API and authentication errors,
 with clear error messages that can be propagated to CLI output.
 """
 
+from collections.abc import Sequence
+from typing import Any
+
 
 class StardagError(Exception):
     """Base exception for all Stardag SDK errors."""
@@ -185,6 +188,89 @@ class PlanOnlyUnsupportedError(StardagError):
     """The registry does not support plan-only builds (``sd.register``,
     ``sd.build(..., plan_only=True)``): it predates them and refused the
     request. Upgrade the registry; nothing was registered."""
+
+
+class TaskNotRunnableError(StardagError):
+    """A task that stands for an output that already exists was asked to
+    run: a completed task reference (``sd.CompletedTaskReferenceABC``) or a
+    completed external task (``sd.CompletedExternalTaskABC``). A build only
+    checks such a task and never schedules it, so reaching ``run()`` is a
+    defect in whatever handed it over, and never succeeds silently."""
+
+    def __init__(self, task_class: str, task_id: str):
+        self.task_class = task_class
+        self.task_id = task_id
+        super().__init__(
+            f"{task_class} {task_id} cannot be run: it stands for an output "
+            "that already exists, which a build only checks."
+        )
+
+    def __reduce__(self) -> Any:
+        # Pickled across processes (a worker's failure); rebuilt from the
+        # constructor's own arguments, not the message.
+        return (type(self), (self.task_class, self.task_id))
+
+
+class ReferenceYieldedError(StardagError, TypeError):
+    """A running task yielded a completed task reference
+    (``sd.CompletedTaskReferenceABC``), directly or in the static closure of
+    what it yielded. References are static only: declare them in
+    ``requires()`` (or a task's fields), or pass them as build roots. Raised
+    in the yielding task, so it fails that task like any task error."""
+
+    def __init__(self, yielder: str, task_class: str, task_id: str):
+        self.yielder = yielder
+        self.task_class = task_class
+        self.task_id = task_id
+        super().__init__(
+            f"{yielder} yielded the completed task reference {task_class} "
+            f"{task_id} (directly or in the static closure of what it yielded). "
+            "Completed task references must be declared statically, in "
+            "requires() or as a build root, not yielded."
+        )
+
+    def __reduce__(self) -> Any:
+        return (type(self), (self.yielder, self.task_class, self.task_id))
+
+
+class ExternalTaskIncompleteError(StardagError):
+    """A completed external task (``sd.CompletedExternalTaskABC``) was
+    checked and its asset does not exist. Raised by its ``complete()``, so a
+    build fails at discovery, before the task's dependants run."""
+
+    def __init__(self, task_class: str, task_id: str):
+        self.task_class = task_class
+        self.task_id = task_id
+        super().__init__(
+            f"{task_class} {task_id} is an external task and its asset does "
+            "not exist: Stardag never builds it. Make the asset exist (or fix "
+            "the task's _complete())."
+        )
+
+    def __reduce__(self) -> Any:
+        return (type(self), (self.task_class, self.task_id))
+
+
+class ReferenceIncompleteError(StardagError):
+    """A build holds completed task references whose ``complete()`` is
+    false. Raised by discovery, before anything is registered or run.
+
+    :attr:`references` lists ``(class name, task id)`` of every incomplete
+    reference the walk reached.
+    """
+
+    def __init__(self, references: "Sequence[tuple[str, str]]"):
+        self.references = tuple(references)
+        listed = "; ".join(f"{name} {task_id}" for name, task_id in self.references)
+        super().__init__(
+            f"{len(self.references)} completed task reference(s) are not "
+            f"complete: {listed}. A reference is never built; make the "
+            "referenced output exist (or fix its complete()), or depend on a "
+            "task that builds it."
+        )
+
+    def __reduce__(self) -> Any:
+        return (type(self), (self.references,))
 
 
 class APIError(StardagError):
@@ -383,3 +469,46 @@ class QuotaExceededError(APIError):
 
     def __init__(self, detail: str | None = None):
         super().__init__("Quota exceeded", status_code=429, detail=detail)
+
+
+class ReferenceBlockedError(StardagError):
+    """Completed task references whose task the registry records as not
+    completed, after the build registered them. The registry completes a
+    task from a reference's own check only when no real task class has
+    registered it (or the build allows it), so these references are blocked
+    and nothing downstream of them could run. Raised after registration,
+    before any work; the build is failed.
+
+    :attr:`references` lists ``(class name, task id)``.
+    """
+
+    def __init__(self, references: "Sequence[tuple[str, str]]"):
+        self.references = tuple(references)
+        listed = "; ".join(f"{name} {task_id}" for name, task_id in self.references)
+        super().__init__(
+            f"{len(self.references)} completed task reference(s) are blocked: "
+            f"{listed}. The registry records the referenced task as not "
+            "completed, and a reference's own complete() does not override a "
+            "task a real class registered. Build the referenced task, or pass "
+            "allow_reference_completion=True to accept the reference's own "
+            "check as the task's completion."
+        )
+
+    def __reduce__(self) -> Any:
+        return (type(self), (self.references,))
+
+
+class ReferencesUnsupportedError(APIError):
+    """The registry does not support completed task references: it predates
+    them and refused a registration item carrying ``is_reference`` (or a
+    build created with ``allow_reference_completion``). Upgrade the
+    registry; the refused request registered nothing."""
+
+    def __init__(self, detail: str | None = None, payload: dict | None = None):
+        super().__init__(
+            "This registry does not support completed task references "
+            "(sd.CompletedTaskReferenceABC); upgrade the registry",
+            status_code=422,
+            detail=detail,
+            payload=payload,
+        )
