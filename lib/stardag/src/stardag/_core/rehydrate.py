@@ -450,11 +450,14 @@ def _load_from_registry(
         from stardag.registry._instance_select import (
             COMPLETED_EXECUTION,
             NoInstanceError,
+            OnlyReferenceInstancesError,
             select_instance,
         )
 
         try:
             selected = select_instance(registry, str(task_id))
+        except OnlyReferenceInstancesError as e:
+            raise TaskRehydrationError(str(e)) from e
         except NoInstanceError as e:
             raise TaskRehydrationError(
                 f"The registry holds no instance body for task {task_id}."

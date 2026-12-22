@@ -106,6 +106,7 @@ class ReadsMixin(RegistryState):
             settings_hash=row.settings_hash,
             instance_hash=row.instance_hash,
             body=row.body,
+            is_reference=row.is_reference,
         )
 
     # Implemented by InMemoryRegistry (deployment rows need its "current"

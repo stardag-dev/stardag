@@ -172,6 +172,8 @@ class InstanceRow:
     task_id: str
     body: dict[str, Any]
     expanded: bool = False
+    #: Registered by a completed task reference: never scheduled.
+    is_reference: bool = False
     # upstream instance id -> is_dynamic
     upstreams: dict[UUID, bool] = field(default_factory=dict)
 

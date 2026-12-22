@@ -324,7 +324,9 @@ output — nothing else:
 - **Never run.** It has no upstreams. Every build checks its `complete()`
   before registering or running anything, and refuses to start if any
   reference is not complete (`sd.ReferenceIncompleteError`, naming each
-  one). Calling `run()` raises `sd.ReferenceNotRunnableError`.
+  one). Calling `run()` raises `sd.ReferenceNotRunnableError`. Given as a
+  build's root, it is only checked: a build of nothing but complete
+  references has nothing to do.
 - **Loadable by choice.** Also subclass `sd.LoadableTask[T]` and implement
   `load()`: the reference then fits any `sd.TaskLoads[T]` field, and a type
   checker treats it so. Without it, it fits only fields taking any task
@@ -420,16 +422,17 @@ assert price.complete() and price.load() == 101.5
 
 A different `day` is a different asset, so give it a different id: a
 reference's fields do not change its id, so two references with one
-`task_id` are two ways of asking for one completion, and a build holding
-both is refused as an instance conflict.
+`task_id` name one completion. A build plans one of them (and, if the real
+task with that id is in the same build, plans the real task instead).
 
 ### In the registry
 
 A reference is registered as an instance of the task it names, flagged as
-a reference, under its own class. It is never scheduled: invalidating the
-referenced task leaves the reference blocked, not run. If a real task with
-the same id is registered later, it is recorded under its own class as
-usual, with no conflict.
+a reference, under its own class. It is never scheduled: if the
+referenced task is invalidated afterwards, the reference is reported as
+blocked, not run, and a reactive build that can make no other progress
+fails naming it. If a real task with the same id is registered later, it is
+recorded under its own class as usual, with no conflict.
 
 Registering a build that holds a reference needs a registry that supports
 them. An older one refuses it, and the build fails with

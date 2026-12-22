@@ -27,7 +27,7 @@ from stardag._core.task_ref import (
     contains_refs,
     resolve_refs,
 )
-from stardag.build._registration import new_id
+from stardag.build._registration import drop_reference_roots, new_id
 from stardag.build._settings import resolve_settings, validate_settings
 from stardag.build._task_modules import TaskModulesError
 from stardag.integration.modal._bootstrap import (
@@ -263,6 +263,15 @@ class _Triggering:
         # registry and every process downstream see real tasks only.
         tasks = resolve_refs(tasks, registry)
         task_list = [tasks] if isinstance(tasks, BaseTask) else list(tasks)
+        # A completed task reference is checked here, never sent as a root.
+        without_references = drop_reference_roots(task_list)
+        if not without_references:
+            raise ValueError(
+                "Nothing to build: every root is a completed task reference, "
+                "and each is complete."
+            )
+        if len(without_references) != len(task_list):
+            tasks = task_list = without_references
         # A bare re-trigger runs under the settings its build already has
         # (the active plan's), not under none; ``settings={}`` says "none"
         # explicitly. Without a registry here, the driver resolves it.

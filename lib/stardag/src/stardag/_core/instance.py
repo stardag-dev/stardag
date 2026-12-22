@@ -610,25 +610,46 @@ class SeenInstances:
     a later one with a different instance hash raises
     :class:`~stardag.exceptions.InstanceConflictError` naming the fields that
     differ between the two bodies and, when given, both construction paths.
+
+    A completed task reference (``sd.CompletedTaskReferenceABC``) never
+    conflicts: it stands in for whatever else has its task id. The one
+    construction a task id is planned with, :meth:`chosen`, is the real task
+    when one is seen, else the reference with the lowest instance hash (a
+    choice independent of the order they are reached in). Once
+    :meth:`settle` d (the
+    walk that saw it has ended, and may have been registered), a task id's
+    choice no longer changes.
     """
 
     def __init__(self) -> None:
-        self._first: dict[UUID, tuple["BaseTask", str | None]] = {}
+        self._chosen: dict[UUID, tuple["BaseTask", str | None]] = {}
+        self._settled: set[UUID] = set()
 
     def __len__(self) -> int:
-        return len(self._first)
+        return len(self._chosen)
 
     def __contains__(self, task_id: object) -> bool:
-        return task_id in self._first
+        return task_id in self._chosen
 
     def path_of(self, task_id: UUID) -> str | None:
-        """The construction path recorded for ``task_id``'s first
+        """The construction path recorded for ``task_id``'s chosen
         construction, if it was observed with one."""
-        seen = self._first.get(task_id)
+        seen = self._chosen.get(task_id)
         return None if seen is None else seen[1]
 
+    def chosen(self, task_id: UUID) -> "BaseTask":
+        """The construction ``task_id`` is planned with (see the class
+        docstring). ``KeyError`` for a task id never observed."""
+        return self._chosen[task_id][0]
+
+    def settle(self) -> None:
+        """Fix the choice of every task id observed so far."""
+        self._settled.update(self._chosen)
+
     def observe(self, task: "BaseTask", path: str | None = None) -> bool:
-        """Record ``task``; return True the first time its task id is seen.
+        """Record ``task``; return True when it becomes the chosen
+        construction of its task id (the first time the id is seen, or a
+        real task replacing a reference).
 
         Args:
             task: The task object reached by the walk.
@@ -637,14 +658,29 @@ class SeenInstances:
 
         Raises:
             InstanceConflictError: ``task`` has the task id of an earlier
-                construction and a different instance hash.
+                construction and a different instance hash, and neither is
+                a completed task reference.
         """
-        seen = self._first.get(task.id)
+        from stardag._core.completed_reference import is_reference
+
+        seen = self._chosen.get(task.id)
         if seen is None:
-            self._first[task.id] = (task, path)
+            self._chosen[task.id] = (task, path)
             return True
         first, first_path = seen
         if first is task or first.instance_hash == task.instance_hash:
+            return False
+        if is_reference(first) or is_reference(task):
+            if not is_reference(first) or task.id in self._settled:
+                return False
+            # A real task displaces a reference; between two references the
+            # choice is by instance hash, so it does not depend on the order
+            # concurrent branches of a walk are reached in.
+            if not is_reference(task) or str(task.instance_hash) < str(
+                first.instance_hash
+            ):
+                self._chosen[task.id] = (task, path)
+                return True
             return False
         fields = tuple(body_diff(first.instance_body(), task.instance_body()))
         paths_note = ""

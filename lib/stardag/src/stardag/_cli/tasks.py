@@ -231,7 +231,7 @@ def _render_task(task: TaskInfo, artifacts: list[TaskArtifactInfo]) -> None:
         instances.add_column(col)
     for i in task.instances:
         instances.add_row(
-            str(i.id),
+            f"{i.id} (reference)" if i.is_reference else str(i.id),
             str(i.deployment_id),
             str(i.settings_hash),
             stamp(i.expanded_at) if i.expanded_at else "no",
@@ -491,9 +491,17 @@ def _tasks_ref(
             chosen = select_instance(registry, task.task_id, info=task)
             pinned, selection, why = chosen.instance, chosen.reason, chosen.explanation
         elif instance == "newest":
-            if not task.instances:
-                raise StardagError(f"Task {task_id} has no instance to reference.")
-            pinned, selection = task.instances[0], "newest"
+            if not task.own_instances:
+                raise StardagError(
+                    f"Task {task_id} has no instance to reference"
+                    + (
+                        " (only instances registered by completed task "
+                        "references, whose bodies are not the task's)."
+                        if task.instances
+                        else "."
+                    )
+                )
+            pinned, selection = task.own_instances[0], "newest"
             why = f"newest instance {pinned.id} (--instance newest)"
         else:
             # Read the instance itself: ``task_get`` serves only the newest

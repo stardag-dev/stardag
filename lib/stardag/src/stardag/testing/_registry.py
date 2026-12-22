@@ -463,6 +463,7 @@ class InMemoryRegistry(
                 settings_hash=i.settings_hash,
                 instance_hash=i.instance_hash,
                 body=i.body,
+                is_reference=i.is_reference,
             )
             for i in self.instances.values()
             if i.task_id == task.task_id

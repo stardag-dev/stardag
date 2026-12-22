@@ -681,6 +681,15 @@ def is_refusal(error: BaseException) -> bool:
     )
 
 
+def references_only_summary(references: int) -> "BuildSummary":
+    """The summary of a build whose every root was a completed task
+    reference, checked complete: nothing to register or run."""
+    return BuildSummary(
+        status=BuildExitStatus.SUCCESS,
+        task_count=TaskCount(discovered=references, previously_completed=references),
+    )
+
+
 def handle_registry_error(
     error: Exception,
     message: str,

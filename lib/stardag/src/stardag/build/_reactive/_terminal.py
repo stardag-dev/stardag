@@ -60,6 +60,9 @@ async def handle_terminal(
             logger.info(f"Build {build_id} not complete after all: {e}")
             return None
         return "completed"
+    blocked = describe_blocked(frontier)
+    if blocked:
+        logger.warning(f"Build {build_id}: {blocked}")
     if pass_result.acted or pass_result.limit_denied or pass_result.claim_denied:
         return None
     if frontier.discovery_jobs or frontier.runnable or frontier.running:
@@ -71,6 +74,8 @@ async def handle_terminal(
         f"(build_trigger(..., build_id={build_id}, reactive=True)) to reset "
         "failed members and try again."
     )
+    if blocked:
+        reason = f"{blocked} {reason}"
     if not frontier.sealed:
         reason = (
             "The plan's static phase cannot be sealed (a root not expanded, or "
@@ -92,6 +97,30 @@ async def handle_terminal(
         # loudly rather than failing the tick.
         logger.error(f"Failed to skip blocked members of build {build_id}: {e}")
     return "failed"
+
+
+def describe_blocked(frontier: BuildFrontier) -> str | None:
+    """A sentence naming the members the registry reports as blocked (the
+    frontier's ``blocked``, empty from an older registry), or None."""
+    if not frontier.blocked:
+        return None
+    references = [m for m in frontier.blocked if m.reason == "reference_incomplete"]
+    others = [m for m in frontier.blocked if m.reason != "reference_incomplete"]
+    parts = []
+    if references:
+        listed = ", ".join(
+            f"{m.body.get('__name', '?')} {m.task_id}" for m in references
+        )
+        parts.append(
+            f"{len(references)} completed task reference(s) whose task is no "
+            f"longer complete, which the registry never runs: {listed}. Make "
+            "the referenced output exist again, or depend on a task that "
+            "builds it."
+        )
+    if others:
+        listed = ", ".join(f"{m.task_id} ({m.reason or '?'})" for m in others)
+        parts.append(f"{len(others)} other blocked member(s): {listed}.")
+    return " ".join(parts)
 
 
 def _already_terminal(build_id: UUID, error: APIError) -> str:

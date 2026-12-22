@@ -22,16 +22,33 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
 - A reference is never run. Every build path treats it as a leaf and
   checks it before registering or running anything; an incomplete one fails
   the build up front with `sd.ReferenceIncompleteError`, naming each
-  incomplete reference. `run()` raises `sd.ReferenceNotRunnableError`.
+  incomplete reference. `run()` raises `sd.ReferenceNotRunnableError`. A
+  reference given as a build root is only checked, never registered as a
+  root; a build of complete references only has nothing to do.
+- A build plans one construction per task id: a reference and the real task
+  it names (or two references to one id) no longer conflict. The real task
+  is planned when present, else one reference, chosen by instance hash.
+- The reactive tick reads the frontier's new `blocked` list (empty from an
+  older registry): a reference whose task was invalidated after it
+  registered is logged, and named in the reason of a build that stalls on
+  it.
 - **Needs a registry that supports references.** A reference is registered
   with a new `is_reference` flag on its registration item; an older
   registry refuses it, and the build fails with
   `sd.ReferencesUnsupportedError` (upgrade the registry). The flag is only
   sent for a reference, so builds without references are unchanged and keep
   working against an older registry.
+- An unpinned instance choice never picks an instance registered by a
+  reference (its body is the reference's, not the task's): `from_registry`,
+  unpinned `Task.ref` hydration, `stardag tasks ref` (also with
+  `--instance newest`) and `stardag tasks check` skip them, reading the
+  instance's new `is_reference` field (false from an older registry). A task
+  with only reference instances fails with an error saying its own body was
+  never registered. `stardag tasks show` marks reference instances.
 - The in-memory test registry follows the registry's reference rules: a
-  reference never conflicts with the referenced task's identity, and a
-  malformed reference item is refused.
+  reference never conflicts with the referenced task's identity, a
+  malformed reference item is refused, and a reference whose task is not
+  complete is reported in the frontier's `blocked` list, never runnable.
 - `AliasTask`'s deprecation now points at completed task references for the
   case it was meant for, a referenced class that is gone.
 

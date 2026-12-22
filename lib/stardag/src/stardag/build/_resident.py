@@ -28,6 +28,7 @@ from stardag import BaseTask, TaskStruct, flatten_task_struct
 from stardag._core.instance import extend_path
 from stardag._core.task_ref import resolve_refs_aio
 from stardag.build._base import (
+    references_only_summary,
     BuildContext,
     BuildExitStatus,
     BuildStopped,
@@ -50,7 +51,12 @@ from stardag.build._concurrency import (
     ConcurrencyLimiter,
     build_concurrency_limiter,
 )
-from stardag.build._registration import Walk, walk_aio, yield_batches
+from stardag.build._registration import (
+    Walk,
+    drop_reference_roots_aio,
+    walk_aio,
+    yield_batches,
+)
 from stardag.build._session import (
     ClaimRenewal,
     LimitKeySelector,
@@ -201,6 +207,13 @@ async def build_aio(
     # Every reference in the DAG becomes its hydrated task before anything
     # is walked, registered or run.
     roots = await resolve_refs_aio(roots, registry)
+    # A completed task reference is checked, never sent as a root.
+    given = len(roots)
+    roots = await drop_reference_roots_aio(
+        roots, max_concurrent=max_concurrent_discover
+    )
+    if given and not roots:
+        return references_only_summary(given)
     try:
         checked_settings = await resolve_settings_aio(
             registry, resume_build_id, settings

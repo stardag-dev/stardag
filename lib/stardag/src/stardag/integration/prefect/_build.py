@@ -47,7 +47,11 @@ from stardag.build._base import (
     ExecutorDetails,
     in_process_executor_details,
 )
-from stardag.build._registration import walk_aio, yield_batches
+from stardag.build._registration import (
+    drop_reference_roots_aio,
+    walk_aio,
+    yield_batches,
+)
 from stardag.build._session import ResidentSession
 from stardag.exceptions import APIError
 from stardag.integration.prefect._utils import format_key
@@ -303,6 +307,11 @@ async def build_aio(
     # Every reference in the DAG becomes its hydrated task first: the
     # registry and the Prefect tasks see real tasks only.
     task_list = await resolve_refs_aio(task_list, session.registry)
+    # A completed task reference is checked, never sent as a root.
+    given = len(task_list)
+    task_list = await drop_reference_roots_aio(task_list)
+    if given and not task_list:
+        return {}
     walk = await walk_aio(task_list, registry=session.registry)
     await session.open(
         task_list,

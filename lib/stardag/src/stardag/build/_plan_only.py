@@ -53,7 +53,9 @@ from stardag.build._base import (
     TaskCount,
     TaskExecutorABC,
 )
+from stardag._core.completed_reference import is_reference
 from stardag.build._registration import (
+    drop_reference_roots_aio,
     DEFAULT_MAX_CONCURRENT_DISCOVER,
     Walk,
     walk_aio,
@@ -205,6 +207,17 @@ async def build_plan_only_aio(
     # Every reference in the DAG becomes its hydrated task before anything is
     # read, walked or registered, as in an ordinary build.
     hydrated: list[BaseTask] = list(await resolve_refs_aio(given, registry))
+    if hydrated and all(is_reference(t) for t in hydrated):
+        await drop_reference_roots_aio(hydrated)  # raises if incomplete
+        raise ValueError(
+            "Nothing to register: every task given is a completed task "
+            "reference. A reference is registered with the tasks that depend "
+            "on it."
+        )
+    # A completed task reference is checked, never sent as a root.
+    hydrated = await drop_reference_roots_aio(
+        hydrated, max_concurrent=max_concurrent_discover
+    )
     roots = _distinct(hydrated)
     if not roots:
         raise ValueError("A plan-only build needs at least one task.")

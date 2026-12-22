@@ -154,10 +154,43 @@ def test_a_root_reference_that_is_incomplete_fails(
         sd.build(_row(), registry=InMemoryRegistry())
 
 
-def test_a_complete_root_reference_is_a_no_op(default_in_memory_fs_target: Target):
+@pytest.mark.parametrize("engine", ENGINES.values(), ids=ENGINES.keys())
+def test_a_build_of_complete_references_only_has_nothing_to_do(
+    engine, default_in_memory_fs_target: Target
+):
     ROWS["k"] = 1
-    summary = sd.build(_row(), registry=InMemoryRegistry())
+    registry = InMemoryRegistry()
+    summary = engine([_row(), _row()], registry)
     assert summary.status == BuildExitStatus.SUCCESS
+    assert summary.task_count.previously_completed == 2
+    assert RAN == []
+    # Not even a build: a reference is never sent as a root.
+    assert registry.builds == {}
+
+
+@pytest.mark.parametrize("engine", ENGINES.values(), ids=ENGINES.keys())
+def test_a_reference_root_is_checked_and_not_sent_as_a_root(
+    engine, default_in_memory_fs_target: Target
+):
+    ROWS["k"] = 1
+    registry = InMemoryRegistry()
+    ref = _row()
+    task = Produced(value=2)
+    summary = engine([ref, task], registry)
+    assert summary.status == BuildExitStatus.SUCCESS
+    (build,) = registry.builds.values()
+    assert build.root_task_ids == [str(task.id)]
+    assert str(ref.id) not in registry.tasks
+
+
+@pytest.mark.parametrize("engine", ENGINES.values(), ids=ENGINES.keys())
+def test_an_incomplete_reference_root_fails_up_front(
+    engine, default_in_memory_fs_target: Target
+):
+    registry = InMemoryRegistry()
+    with pytest.raises(sd.ReferenceIncompleteError):
+        engine([_row(), Produced(value=2)], registry)
+    assert registry.builds == {}
     assert RAN == []
 
 
@@ -168,6 +201,14 @@ def test_register_fails_up_front_on_an_incomplete_reference(
     with pytest.raises(sd.ReferenceIncompleteError):
         sd.register(AddOne(upstream=_row()), registry=registry, echo=False)
     assert registry.tasks == {}
+
+
+def test_register_of_references_only_is_refused(
+    default_in_memory_fs_target: Target,
+):
+    ROWS["k"] = 1
+    with pytest.raises(ValueError, match="Nothing to register"):
+        sd.register(_row(), registry=InMemoryRegistry(), echo=False)
 
 
 def test_register_sends_a_reference_item(default_in_memory_fs_target: Target):
@@ -283,3 +324,107 @@ def test_an_unregistered_id_works_and_a_later_real_registration_takes_over(
     assert sd.build(real, registry=registry).status == BuildExitStatus.SUCCESS
     row = registry.tasks[str(real.id)]
     assert (row.task_name, row.identity_provisional) == ("Produced", False)
+
+
+class TestOneInstancePerTaskId:
+    """A plan holds one instance per task id: a reference and the real task
+    it names (or two references to one id) are planned as one, the real
+    task winning, and every downstream declares the instance sent."""
+
+    @pytest.mark.parametrize("real_first", [True, False])
+    async def test_the_real_task_wins_over_a_reference(
+        self, real_first: bool, default_in_memory_fs_target: Target
+    ):
+        real = Produced(value=4)
+        real.target().save(4)
+        ref = ProducedReference(task_id=real.id, uri=real.target().uri)
+        via_ref, via_real = AddOne(upstream=ref), Sum(parts=[real])
+        roots = [via_real, via_ref] if real_first else [via_ref, via_real]
+        walk = await walk_aio(roots)
+        items = walk.items()
+        sent = [i for i in items if i.task_id == str(real.id)]
+        assert len(sent) == 1
+        assert sent[0].instance_hash == str(real.instance_hash)
+        assert not sent[0].is_reference
+        by_id = {i.task_id: i for i in items}
+        for downstream in (via_ref, via_real):
+            assert by_id[str(downstream.id)].declared_upstreams == [
+                str(real.instance_hash)
+            ]
+
+    async def test_an_incomplete_reference_displaced_by_the_real_task_is_fine(
+        self, default_in_memory_fs_target: Target
+    ):
+        real = Produced(value=5)
+        ref = ProducedReference(task_id=real.id, uri="in-memory://nowhere")
+        walk = await walk_aio([AddOne(upstream=ref), Sum(parts=[real])])
+        (chosen,) = [t for t in walk.order if t.id == real.id]
+        assert chosen is real
+        assert walk.complete[real.id] is False
+
+    async def test_two_references_to_one_id_are_one_instance(self):
+        ROWS["k"] = 1
+        task_id = uuid4()
+        a = Row(task_id=task_id, key="k")
+        b = Row(task_id=task_id, key="k", description="other")
+        # Deterministic whichever is reached first: the lower instance hash.
+        winner = min(a, b, key=lambda t: str(t.instance_hash))
+        for roots in (
+            [Sum(parts=[a]), AddOne(upstream=b)],
+            [AddOne(upstream=b), Sum(parts=[a])],
+        ):
+            walk = await walk_aio(roots)
+            sent = [i for i in walk.items() if i.task_id == str(task_id)]
+            assert len(sent) == 1
+            assert sent[0].instance_hash == str(winner.instance_hash)
+            assert {
+                tuple(i.declared_upstreams or ())
+                for i in walk.items()
+                if i.task_id != str(task_id)
+            } == {(str(winner.instance_hash),)}
+
+    @pytest.mark.parametrize("engine", ENGINES.values(), ids=ENGINES.keys())
+    def test_a_build_holding_both_registers_and_runs(
+        self, engine, default_in_memory_fs_target: Target
+    ):
+        registry = InMemoryRegistry()
+        real = Produced(value=6)
+        ref = ProducedReference(task_id=real.id, uri=real.target().uri)
+        via_ref, via_real = AddOne(upstream=ref), Sum(parts=[real])
+        summary = engine([via_ref, via_real], registry)
+        assert summary.status == BuildExitStatus.SUCCESS
+        assert via_ref.load() == 7 and via_real.load() == 6
+        assert RAN.count("Produced(6)") == 1
+
+
+class TestBlockedReference:
+    def test_the_frontier_reports_an_invalidated_reference_as_blocked(
+        self, default_in_memory_fs_target: Target
+    ):
+        from stardag.build._reactive._terminal import describe_blocked
+
+        registry = InMemoryRegistry()
+        ROWS["k"] = 1
+        ref = _row()
+        downstream = AddOne(upstream=ref)
+        sd.register(downstream, registry=registry, echo=False)
+        build_id = next(iter(registry.builds))
+        assert registry.build_get_frontier(build_id).blocked == []
+        # The referenced task is invalidated after the reference registered.
+        registry.tasks[str(ref.id)].status = "pending"
+        frontier = registry.build_get_frontier(build_id)
+        (blocked,) = frontier.blocked
+        assert (blocked.task_id, blocked.reason) == (
+            str(ref.id),
+            "reference_incomplete",
+        )
+        assert all(m.task_id != str(ref.id) for m in frontier.runnable)
+        message = describe_blocked(frontier)
+        assert message is not None
+        assert "Row" in message and str(ref.id) in message
+
+    def test_an_older_registry_frontier_parses_without_blocked(self):
+        from stardag.registry import BuildFrontier
+
+        frontier = BuildFrontier.model_validate({"build_id": str(uuid4())})
+        assert frontier.blocked == []

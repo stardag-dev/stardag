@@ -19,6 +19,10 @@ uses it:
   completion observed at discovery; or a registry without the executions
   route): the newest instance.
 
+An instance registered by a completed task reference is never chosen: its
+body is the reference's, not the task's (a reference's observation
+completes a task with no execution, so "the newest" could otherwise be one).
+
 Shared by ``from_registry``, unpinned ``TaskRef`` hydration and
 ``stardag tasks ref`` / ``tasks show``.
 """
@@ -46,6 +50,12 @@ NEWEST = "newest"
 
 class NoInstanceError(StardagError):
     """The task has no instance to choose from."""
+
+
+class OnlyReferenceInstancesError(NoInstanceError):
+    """Every instance of the task was registered by a completed task
+    reference: the registry holds the references' bodies, never the task's
+    own, so there is no task body to rehydrate."""
 
 
 @dataclass(frozen=True)
@@ -150,9 +160,17 @@ def select_instance(
         why = "no execution recorded for its current completion"
     else:
         why = f"task status is {info.status or 'unknown'}, not completed"
-    if not info.instances:
+    own = info.own_instances
+    if not own:
+        if info.instances:
+            raise OnlyReferenceInstancesError(
+                f"Task {info.task_id} has only instances registered by "
+                "completed task references: its own body was never "
+                "registered, so there is no task to rehydrate. Load it "
+                "through the reference class instead."
+            )
         raise NoInstanceError(f"Task {info.task_id} has no instance.")
-    newest = info.instances[0]
+    newest = own[0]
     if newest.task_id is None:
         newest = newest.model_copy(update={"task_id": info.task_id})
     return SelectedInstance(

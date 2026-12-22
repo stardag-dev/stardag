@@ -12,6 +12,7 @@ from uuid import UUID
 from stardag.build._registration import new_id
 from stardag.registry import (
     BuildFrontier,
+    FrontierBlocked,
     FrontierMember,
     MembersResult,
     PlanInfo,
@@ -139,6 +140,7 @@ class PlansMixin(TransitionsMixin):
                     item.instance_hash,
                     item.task_id,
                     dict(item.body),
+                    is_reference=item.is_reference,
                 )
                 self.instance_index[key] = instance_id
                 counts["instances_created"] += 1
@@ -304,11 +306,7 @@ class PlansMixin(TransitionsMixin):
         with self.transaction():
             if not roots:
                 raise refuse("no_roots", status=400)
-            # A completed task reference is a leaf, sent as such
-            # (``declared_upstreams=[]``) wherever it appears, roots too.
-            if any(
-                r.declared_upstreams is not None and not r.is_reference for r in roots
-            ):
+            if any(r.declared_upstreams is not None for r in roots):
                 raise refuse("root_declared_upstreams", status=400)
             build = self.build(build_id)
             if {r.task_id for r in roots} != set(build.root_task_ids):
@@ -530,6 +528,7 @@ class PlansMixin(TransitionsMixin):
             return BuildFrontier(**base)
         self._closure(plan)
         runnable, discovery, running = [], [], []
+        blocked: list[FrontierBlocked] = []
         complete = plan.sealed_at is not None
         for member in sorted(
             self.members.get(plan.id, {}).values(), key=lambda m: m.task_id
@@ -540,6 +539,15 @@ class PlansMixin(TransitionsMixin):
             instance = self.instances[member.instance_id]
             if task.status != "completed":
                 complete = False
+            if instance.is_reference and task.status != "completed":
+                # Never scheduled: reported, not handed out.
+                blocked.append(
+                    FrontierBlocked(
+                        **self._frontier_member(member).model_dump(),
+                        reason="reference_incomplete",
+                    )
+                )
+                continue
             live = self.live(task)
             actionable = task.status in ACTIONABLE or (
                 task.status == "running" and not live
@@ -567,4 +575,5 @@ class PlansMixin(TransitionsMixin):
             runnable=runnable,
             discovery_jobs=discovery,
             running=running,
+            blocked=blocked,
         )

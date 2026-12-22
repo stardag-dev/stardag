@@ -204,3 +204,98 @@ def test_a_pinned_load_keeps_the_missing_class_error_type():
     registry.add_instance(body=body, task_id=RAN.id, instance_id=iid)
     with pytest.raises(sd.TaskClassNotRegisteredError):
         Model.from_registry(RAN.id, registry=registry, instance_id=iid)
+
+
+class _Ref(sd.CompletedTaskReferenceABC, sd.LoadableTask[str]):
+    """A completed task reference to ``RAN``'s task."""
+
+    def complete(self) -> bool:
+        return True
+
+    def load(self) -> str:
+        return "m"
+
+
+def _seed_reference(registry: InMemoryRegistry):
+    """A reference instance of ``RAN``'s task, registered last (newest), as
+    a build depending on the reference would."""
+    ref = _Ref(task_id=RAN.id)
+    instance = registry.add_instance(
+        body=ref.instance_body(), task_id=RAN.id, instance_id=uuid4()
+    )
+    registry.instances[instance.id].is_reference = True
+    return instance.id
+
+
+def test_a_reference_instance_is_never_selected():
+    registry, _, later = _registry(executed=False)
+    reference = _seed_reference(registry)
+    info = registry.task_get(str(RAN.id))
+    assert info.instances[0].id == reference and info.instances[0].is_reference
+    chosen = select_instance(registry, str(RAN.id))
+    assert chosen.instance.id == later
+    assert info.body == LATER.instance_body()
+    assert Model.from_registry(RAN.id, registry=registry) == LATER
+
+
+def test_only_reference_instances_is_a_clear_error():
+    from stardag.registry._instance_select import OnlyReferenceInstancesError
+
+    registry = InMemoryRegistry()
+    _seed_reference(registry)
+    registry.tasks[str(RAN.id)].status = "completed"
+    try:
+        select_instance(registry, str(RAN.id))
+    except OnlyReferenceInstancesError as e:
+        assert "completed task references" in str(e)
+        assert "never registered" in str(e)
+    else:
+        raise AssertionError("expected OnlyReferenceInstancesError")
+    try:
+        Model.from_registry(RAN.id, registry=registry)
+    except sd.TaskRehydrationError as e:
+        assert "never registered" in str(e)
+    else:
+        raise AssertionError("expected TaskRehydrationError")
+
+
+def test_an_older_registry_instance_parses_as_not_a_reference():
+    from stardag.registry import TaskInstanceInfo
+
+    info = TaskInstanceInfo.model_validate(
+        {
+            "id": str(uuid4()),
+            "deployment_id": str(uuid4()),
+            "settings_hash": "s",
+            "instance_hash": "h",
+            "body": {},
+        }
+    )
+    assert info.is_reference is False
+
+
+def test_tasks_ref_and_check_skip_a_reference_instance(monkeypatch):
+    registry, _, later = _registry(executed=False)
+    _seed_reference(registry)
+    _patched(registry, monkeypatch)
+    for args in (
+        ["tasks", "ref", str(RAN.id)],
+        ["tasks", "ref", str(RAN.id), "--instance", "newest"],
+    ):
+        result = runner.invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        assert f'instance_id="{later}"' in result.stdout
+    result = runner.invoke(
+        cli, ["tasks", "check", str(RAN.id), "-m", __name__, "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["instance_id"] == str(later)
+
+
+def test_tasks_ref_with_only_reference_instances_says_so(monkeypatch):
+    registry = InMemoryRegistry()
+    _seed_reference(registry)
+    _patched(registry, monkeypatch)
+    result = runner.invoke(cli, ["tasks", "ref", str(RAN.id), "--instance", "newest"])
+    assert result.exit_code != 0
+    assert "completed task references" in result.output

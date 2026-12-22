@@ -139,6 +139,63 @@ def registration_item(
 
 
 # -----------------------------------------------------------------------------
+# Reference roots
+# -----------------------------------------------------------------------------
+
+
+def _without_reference_roots(
+    roots: Sequence[BaseTask], complete: Sequence[bool]
+) -> list[BaseTask]:
+    references = [r for r in roots if is_reference(r)]
+    incomplete = sorted(
+        {r.id: r for r, done in zip(references, complete) if not done}.values()
+    )
+    if incomplete:
+        raise ReferenceIncompleteError(
+            [(type(t).__name__, str(t.id)) for t in incomplete]
+        )
+    return [r for r in roots if not is_reference(r)]
+
+
+async def drop_reference_roots_aio(
+    roots: Sequence[BaseTask],
+    *,
+    max_concurrent: int = DEFAULT_MAX_CONCURRENT_DISCOVER,
+) -> list[BaseTask]:
+    """The roots that are not completed task references, after checking
+    that every reference among them is complete.
+
+    A reference has nothing to build, and the registry takes a build's
+    roots unexpanded while a reference is always sent as an expanded leaf,
+    so a reference is never sent as a root: a build entry point checks it
+    here and drops it. A build left with no roots has nothing to do.
+
+    Raises:
+        ReferenceIncompleteError: A reference among the roots is not
+            complete (all of them are named). Nothing has been registered.
+    """
+    references = [r for r in roots if is_reference(r)]
+    if not references:
+        return list(roots)
+    semaphore = asyncio.Semaphore(max(1, max_concurrent))
+
+    async def check(task: BaseTask) -> bool:
+        async with semaphore:
+            return await task.complete_aio()
+
+    complete = await asyncio.gather(*(check(r) for r in references))
+    return _without_reference_roots(roots, complete)
+
+
+def drop_reference_roots(roots: Sequence[BaseTask]) -> list[BaseTask]:
+    """The sync form of :func:`drop_reference_roots_aio`."""
+    references = [r for r in roots if is_reference(r)]
+    if not references:
+        return list(roots)
+    return _without_reference_roots(roots, [r.complete() for r in references])
+
+
+# -----------------------------------------------------------------------------
 # The walk
 # -----------------------------------------------------------------------------
 
@@ -306,17 +363,24 @@ async def walk_aio(
     root_list = await resolve_refs_aio(flatten_task_struct(roots), registry)
     walk = Walk(roots=root_list, seen=seen if seen is not None else SeenInstances())
     lock = asyncio.Lock()
-    visited: set[UUID] = set()
+    # The construction of each task id visited by this walk: a reference
+    # displaced by the real task (see ``SeenInstances``) is visited again,
+    # as the real task.
+    visited: dict[UUID, BaseTask] = {}
     semaphore = asyncio.Semaphore(max(1, max_concurrent_discover))
-    incomplete_references: list[BaseTask] = []
+    # The completeness each visited reference reported, by task id.
+    reference_complete: dict[UUID, bool] = {}
 
     async def visit(task: BaseTask, parent_path: str | None) -> None:
         path = extend_path(parent_path, task)
         async with lock:
             first = walk.seen.observe(task, path)
-            if task.id in visited:
+            # Walk the construction the task id is planned with: the real
+            # task over a reference.
+            task = walk.seen.chosen(task.id)
+            if visited.get(task.id) is task:
                 return
-            visited.add(task.id)
+            visited[task.id] = task
         if first and check_stability:
             check_serialization_stability(task)
         # Completion is observed afresh on every walk, a prior walk's answer
@@ -326,16 +390,21 @@ async def walk_aio(
         # reused -- within a scope it is deterministic; completion is not.
         async with semaphore:
             complete = await task.complete_aio()
-        walk.observed_at[task.id] = _now()
-        walk.complete[task.id] = complete
         if is_reference(task):
             # A leaf, never expanded nor run; an incomplete one fails the
-            # walk below, once every reference has been checked.
-            walk.deps[task.id] = []
-            if not complete:
-                incomplete_references.append(task)
+            # walk below, once every reference has been checked -- unless
+            # the real task displaced it meanwhile.
+            async with lock:
+                reference_complete[task.id] = complete
+                if walk.seen.chosen(task.id) is task:
+                    walk.observed_at[task.id] = _now()
+                    walk.complete[task.id] = complete
+                    walk.deps[task.id] = []
             return
+        walk.observed_at[task.id] = _now()
+        walk.complete[task.id] = complete
         if complete and not register_all:
+            walk.deps.pop(task.id, None)  # a displaced reference's leaf
             return
         if prior is not None and task.id in prior.deps:
             deps = prior.deps[task.id]
@@ -349,10 +418,24 @@ async def walk_aio(
         await run_concurrently([partial(visit, dep, path) for dep in deps])
 
     await run_concurrently([partial(visit, root, root_path) for root in root_list])
+    incomplete_references = sorted(
+        walk.seen.chosen(task_id)
+        for task_id, complete in reference_complete.items()
+        if not complete and is_reference(walk.seen.chosen(task_id))
+    )
     if incomplete_references:
         raise ReferenceIncompleteError(
-            [(type(t).__name__, str(t.id)) for t in sorted(incomplete_references)]
+            [(type(t).__name__, str(t.id)) for t in incomplete_references]
         )
+
+    # One construction per task id from here on: every edge, root and item
+    # names the chosen one, so a downstream declares the instance sent.
+    chosen = walk.seen.chosen
+    walk.deps = {
+        task_id: [chosen(dep.id) for dep in deps] for task_id, deps in walk.deps.items()
+    }
+    walk.roots = [chosen(root.id) for root in root_list]
+    walk.seen.settle()
 
     emitted: set[UUID] = set()
 
@@ -364,7 +447,7 @@ async def walk_aio(
             emit(dep)
         walk.order.append(task)
 
-    for root in root_list:
+    for root in walk.roots:
         emit(root)
     return walk
 
