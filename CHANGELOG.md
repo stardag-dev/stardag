@@ -50,14 +50,23 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   resume keeps the build's own value; passing true for a build created
   without it raises `ValueError`.
 - **References are static only.** Declare one in a `requires()` or pass
-  it as a build root. A `run()` that yields a reference, directly or in the
-  static closure of what it yields, fails that task with
-  `sd.ReferenceYieldedError` (also a `TypeError`). Every driver (resident,
-  sequential, process pool, Prefect, Modal workers) refuses a yielded
-  reference before any completeness check of the yield, and the yield's
-  discovery walk refuses one it reaches deeper (a `Task.ref` included). A
-  reference under a complete yielded task is never expanded, so never
-  reached. External tasks stay yieldable.
+  it as a build root. A `run()` that yields a reference the build did not
+  declare statically, directly or in the closure of what it yields, fails
+  that task with `sd.ReferenceYieldedError` (also a `TypeError`). Every
+  driver (resident, sequential, process pool, Prefect, Modal workers)
+  checks the yielded batch before any completeness check of the yield, and
+  the yield's discovery walk checks what it reaches deeper (a `Task.ref`
+  included). A reference whose task id is in the build's static plan may be
+  reached again; static registration ends before anything runs, so this
+  does not depend on build order. A Modal worker and a process-pool
+  subprocess do not know the static plan and refuse every yielded
+  reference. External tasks stay yieldable.
+  - Known gap: a complete yielded task is registered unexpanded, so a
+    reference in its closure is not checked if a later discovery (the
+    task having been invalidated) expands it.
+- Prefect records an execution's failure as `str(error)`, as its task runs
+  already did, for the new failure paths too (a dynamic task failing at its
+  yield).
 - `build_trigger` checks its reference roots on an event loop of its own,
   so an async-only reference root works from a caller with a loop running.
 - The Modal async-generator driver and the Prefect build check yielded and

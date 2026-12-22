@@ -299,6 +299,9 @@ class _ResidentEngine:
         self.count = TaskCount()
         self.states: dict[UUID, TaskExecutionState] = {}
         self.walk: Walk | None = None
+        # The references the build declared statically (its static walk and
+        # reference roots): a yield may reach these again, and no other.
+        self.static_references: frozenset[UUID] = frozenset()
         self.executing: set[UUID] = set()
         self.pending: dict[UUID, asyncio.Task] = {}
         self.renewals: dict[UUID, ClaimRenewal] = {}
@@ -346,6 +349,7 @@ class _ResidentEngine:
             registry=self.session.registry,
         )
         self.walk = walk
+        self.static_references = walk.seen.reference_ids()
         self._add_walk(walk)
 
     async def discover_dynamic(self, parent: BaseTask, deps: list[BaseTask]) -> list:
@@ -362,6 +366,7 @@ class _ResidentEngine:
             root_path=parent_path,
             registry=self.session.registry,
             yielded_by=parent,
+            static_references=self.static_references,
         )
         known = {t.id for t in self.walk.order}
         _merge(self.walk, walk)
@@ -546,7 +551,9 @@ class _ResidentEngine:
         deps = flatten_task_struct(result)
         try:
             # References are static only: yielding one fails the task.
-            refuse_yielded_references(task, deps)
+            refuse_yielded_references(
+                task, deps, static_references=self.static_references
+            )
             batches = await self.discover_dynamic(task, deps)
             if not reports:
                 await self.session.send_yield(task, state.execution_id, batches)

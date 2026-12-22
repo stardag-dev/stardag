@@ -24,6 +24,7 @@ from tests.test_build.test_completed_references import (
     AddOne,
     Produced,
     Row,
+    Sum,
 )
 
 sd.auto_namespace(__name__)
@@ -282,3 +283,87 @@ def test_process_pool_refuses_a_complete_yielded_reference(
     with pytest.raises(sd.ReferenceYieldedError):
         sd.build(root, task_executor=executor, registry=noop_registry)
     assert not root.complete()
+
+
+class Holder(sd.Task[int]):
+    """Statically requires ``parts`` (in that order), then yields ``later``."""
+
+    parts: list[sd.TaskLoads[int]]
+    later: sd.TaskLoads[int]
+
+    def requires(self):
+        return self.parts
+
+    def run(self):  # type: ignore[override]
+        yield self.later
+        RAN.append("resumed")
+        self._save(self.later.load())
+
+
+class Yields(sd.Task[int]):
+    dep: sd.TaskLoads[int]
+
+    def run(self):  # type: ignore[override]
+        yield self.dep
+        RAN.append("Yields resumed")
+        self._save(self.dep.load())
+
+
+@pytest.mark.parametrize("order", ["yielder first", "static first"])
+@pytest.mark.parametrize("engine_name", ["build", "build_sequential"])
+def test_a_statically_declared_reference_may_be_reached_by_a_yield(
+    engine_name: str, order: str, default_in_memory_fs_target: Target
+):
+    """``A`` (requiring a complete reference) is in the static plan, and a
+    sibling yields it: allowed in either order, since the reference was
+    declared statically. Static registration ends before anything runs, so
+    build order does not decide it."""
+    ROWS["k"] = 1
+    a = AddOne(upstream=Row(task_id=uuid4(), key="k"))
+    x = Yields(dep=a)
+    parts: list = [x, a] if order == "yielder first" else [a, x]
+    root = Sum(parts=parts)
+    summary = getattr(sd, engine_name)(root, registry=InMemoryRegistry())
+    assert summary.status == BuildExitStatus.SUCCESS
+    assert root.load() == 4  # a = 2, x = 2
+
+
+@pytest.mark.parametrize("engine_name", ["build", "build_sequential"])
+def test_a_static_reference_yielded_directly_is_allowed(
+    engine_name: str, default_in_memory_fs_target: Target
+):
+    ROWS["k"] = 5
+    row = Row(task_id=uuid4(), key="k")
+    root = Holder(parts=[AddOne(upstream=row)], later=row)
+    summary = getattr(sd, engine_name)(root, registry=InMemoryRegistry())
+    assert summary.status == BuildExitStatus.SUCCESS
+    assert root.load() == 5
+
+
+def test_the_modal_reporter_refuses_a_reference_deeper_in_a_yield(
+    monkeypatch: pytest.MonkeyPatch, default_in_memory_fs_target: Target
+):
+    """The worker knows no static plan: its yield walk refuses any reference
+    it reaches, before anything is sent."""
+    pytest.importorskip("modal")
+    from stardag.build._deployment import STARDAG_DEPLOYMENT_ID_ENV
+    from stardag.integration.modal._reporter import _WorkerLifecycleReporter
+
+    monkeypatch.setenv(STARDAG_DEPLOYMENT_ID_ENV, str(uuid4()))
+    registry = InMemoryRegistry()
+    sent: list = []
+    monkeypatch.setattr(
+        "stardag.integration.modal._reporter.send_yield",
+        lambda *a, **k: sent.append(a),
+    )
+    yielder = Yields(dep=_yielded("in-closure"))
+    reporter = _WorkerLifecycleReporter(
+        registry,
+        yielder,
+        build_id=uuid4(),
+        plan_id=uuid4(),
+        execution_id=uuid4(),
+    )
+    with pytest.raises(sd.ReferenceYieldedError):
+        reporter._yield(yielder.dep)
+    assert sent == []

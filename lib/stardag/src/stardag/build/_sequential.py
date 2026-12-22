@@ -207,6 +207,7 @@ class _SequentialEngine:
         self.max_concurrent_discover = max_concurrent_discover
         self.count = TaskCount()
         self.walk = Walk(roots=roots)
+        self.static_references: frozenset[UUID] = frozenset()
         self.tasks: dict[UUID, BaseTask] = {}
         self.completed: set[UUID] = set()
         self.failed: set[UUID] = set()
@@ -296,6 +297,7 @@ class _SequentialEngine:
             root_path=parent_path,
             registry=self.session.registry,
             yielded_by=parent,
+            static_references=self.static_references,
         )
         self._add(walk)
         return (
@@ -330,7 +332,9 @@ class _SequentialEngine:
                 while (yielded := await self.runner.step(result)) is not _DONE:
                     deps = flatten_task_struct(typing.cast(TaskStruct, yielded))
                     # References are static only: yielding one fails the task.
-                    refuse_yielded_references(task, deps)
+                    refuse_yielded_references(
+                        task, deps, static_references=self.static_references
+                    )
                     batches, deps = await self._walk_more(task, deps)
                     await self.session.send_yield(task, execution_id, batches)
                     for dep in deps:
@@ -362,6 +366,9 @@ class _SequentialEngine:
                 registry=session.registry,
             )
             self.walk.seen = walk.seen
+            # The references the build declared statically (its static walk
+            # and reference roots): a yield may reach these again, no other.
+            self.static_references = walk.seen.reference_ids()
             self._add(walk)
             await session.open(
                 self.roots, resume_build_id=resume_build_id, description=description

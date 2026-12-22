@@ -353,6 +353,7 @@ async def walk_aio(
     registry: RegistryABC | None = None,
     report_incomplete_leaves: bool = False,
     yielded_by: BaseTask | None = None,
+    static_references: Collection[UUID] = frozenset(),
 ) -> Walk:
     """Walk ``roots``' DAG under the current scope; see the module docstring.
 
@@ -376,9 +377,15 @@ async def walk_aio(
             raising (a dry run that shows the plan); never for a build.
         yielded_by: The task whose yield this walk discovers. A completed
             task reference the walk reaches then raises
-            :class:`~stardag.exceptions.ReferenceYieldedError`: references
-            are static only. The walk stops at complete tasks, so a
-            reference under a complete yielded task is never reached.
+            :class:`~stardag.exceptions.ReferenceYieldedError` unless its
+            task id is in ``static_references``: references are static
+            only. The walk stops at complete tasks, so a reference under a
+            complete yielded task is never reached.
+        static_references: With ``yielded_by``, the task ids of the
+            references the build declared statically (its static walk and
+            reference roots), which a yield may reach again. Static
+            registration ends before anything runs, so the answer does not
+            depend on build order.
         registry: Where a ``TaskRef`` among the roots, or returned by a
             ``requires()``, is hydrated from. Default: the configured
             registry. The walk's ``roots`` are the hydrated tasks: a caller
@@ -413,7 +420,11 @@ async def walk_aio(
     incomplete_references: list[BaseTask] = []
 
     async def visit(task: BaseTask, parent_path: str | None) -> None:
-        if yielded_by is not None and is_reference(task):
+        if (
+            yielded_by is not None
+            and is_reference(task)
+            and task.id not in static_references
+        ):
             raise ReferenceYieldedError(
                 type(yielded_by).__name__, type(task).__name__, str(task.id)
             )
