@@ -180,6 +180,8 @@ reference. Test suites are isolated from the developer's stardag config. See
 - **`scripts/run-migrations.sh` runs its task with the API service's own
   network configuration** instead of looking up a private subnet, so it
   follows the API wherever it runs.
+- Dependency updates: `aws-cdk-lib` 2.278 with the `aws-cdk` CLI 2.1149,
+  and `cross-spawn` 7.1.2 in the lockfile (#585).
 
 ### Server
 
@@ -224,11 +226,24 @@ reference. Test suites are isolated from the developer's stardag config. See
   misread reference rows. Rolling the image back is unsafe while any exist.
   Task reads list a task's references after its real instances.
 
+- Dependency updates in the image: fastapi 0.168, starlette 1.11, httpx
+  0.29, pydantic 2.14.4 and gunicorn 27 (#583).
+
 ### UI
 
 - A `reference` badge on plan members and on instance details for a
   completed task reference, and a "registered by reference" note on a task
   whose identity is still provisional.
+- **`@xyflow/react` 13.** The DAG graph passes the theme through the
+  renamed `forceColorMode` prop, and keeps its fit-view margin: React Flow
+  13 reads a numeric padding as pixels, so the old `0.2` would have left no
+  margin; it is now `8.33%` per side, what `0.2` used to give (#586).
+- Dependency updates (#586): the minor/patch group, jsdom 31 and
+  `@testing-library/jest-dom` 8 (dev-only), and the open lockfile
+  advisories resolved, `postcss-selector-parser` 6.1 through an override
+  scoped to `@tailwindcss/typography`. jsdom 31 needs Node 22.22.2 or newer
+  to run the UI tests locally (dev-only); CI and the image build use a
+  floating Node 22, which satisfies it.
 
 ## [0.31.0] — 2026-11-28
 
