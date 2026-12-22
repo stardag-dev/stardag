@@ -45,9 +45,10 @@ reference. Test suites are isolated from the developer's stardag config. See
   `stardag build --dry-run` lists incomplete external tasks and references
   as failing the build.
 - A reference is never run. Every build path treats it as a leaf and
-  checks it before registering or running anything; an incomplete one fails
-  the build up front with `sd.ReferenceIncompleteError`, naming each
-  incomplete reference. `run()` raises `sd.TaskNotRunnableError`. A
+  checks each one its discovery reaches before registering or running
+  anything (discovery stops at a complete task, unless `register_all=True`);
+  an incomplete one fails the build up front with
+  `sd.ReferenceIncompleteError`, naming each incomplete reference. `run()` raises `sd.TaskNotRunnableError`. A
   reference given as a build root is only checked, never registered as a
   root; a build of complete references only has nothing to do. An
   incomplete reference root is a discovery failure: with
