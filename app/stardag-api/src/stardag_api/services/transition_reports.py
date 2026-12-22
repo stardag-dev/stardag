@@ -325,9 +325,15 @@ class ReportSteps(StepBase):
 
     async def observe_complete(self) -> TransitionOutcome:
         """The target exists: COMPLETED, unless a live claim holds the task
-        (its holder reports). A lapsed claim is closed first."""
+        (its holder reports), or the observation is a completed task
+        reference's (``provisional_only``) and a real class has registered
+        the task. A lapsed claim is closed first."""
         t = self.task
         if t.status == TaskStatus.COMPLETED or self.live:
+            return self.outcome(applied=False)
+        if self.transition.provisional_only and not t.identity_provisional:
+            # A reference does not overrule the task's own class about
+            # whether its output exists (``Build.allow_reference_completion``).
             return self.outcome(applied=False)
         if t.status == TaskStatus.RUNNING:
             await self.close_claim(ClaimOutcome.LAPSED)

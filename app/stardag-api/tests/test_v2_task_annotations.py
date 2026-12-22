@@ -321,6 +321,7 @@ async def test_an_instance_by_id(client: AsyncClient, h: Harness):
         "body",
         "created_at",
         "expanded_at",
+        "is_reference",
     }
     assert instance["id"] == listed["id"]
     assert instance["task_id"] == t.task_id
@@ -330,6 +331,7 @@ async def test_an_instance_by_id(client: AsyncClient, h: Harness):
     assert instance["body"] == t.body
     assert instance["created_at"] == listed["created_at"]
     assert instance["expanded_at"] == listed["expanded_at"]
+    assert instance["is_reference"] is listed["is_reference"] is False
 
 
 async def test_an_unknown_or_foreign_instance_is_404(

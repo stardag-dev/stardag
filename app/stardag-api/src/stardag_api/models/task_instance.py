@@ -103,6 +103,13 @@ class TaskInstance(EnvironmentScopedMixin, Base):
     # included). NULL means "not yet looked for" — a discovery job, unless
     # the task is COMPLETED (pruned at discovery).
     expanded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A completed task reference: an instance of the referenced completion
+    # stated by another class, by id only. It lands expanded with no edges,
+    # and the frontier and claim never hand it out (design.md, "The runnable
+    # rule"): it is never a discovery job and never runnable.
+    is_reference: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
 
 class TaskInstanceDependency(EnvironmentScopedMixin, Base):

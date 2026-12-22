@@ -319,6 +319,7 @@ Replaces v1 `tasks`. Holds no parameters.
 | `id` PK                                                    |                                                                                                                                                                                                                                                                                                                                                          |
 | `task_id`                                                  | completion hash; `UNIQUE (environment_id, task_id)`                                                                                                                                                                                                                                                                                                      |
 | `task_namespace`, `task_name`, `version`, `output_uri`     | identity-level, part of the hash / derived from it                                                                                                                                                                                                                                                                                                       |
+| `identity_provisional`                                     | `NOT NULL DEFAULT false`: the four identity columns were set by a completed task reference (STA-191), not by the task's own class; the first real registration overwrites them and clears it (see Registration)                                                                                                                                          |
 | `status`                                                   | `PENDING, RUNNING, COMPLETED, FAILED, CANCELLED, SKIPPED, SUSPENDED, INTERRUPTED` — a native enum or a CHECK; v1's `UNREGISTERED` phantom status is gone                                                                                                                                                                                                 |
 | `status_at`, `started_at`, `completed_at`, `error_message` | as v1 `latest_*`                                                                                                                                                                                                                                                                                                                                         |
 | `claim_expires_at`                                         | CHECK: NOT NULL whenever `status = RUNNING`. The claim is **live** when `status = RUNNING AND claim_expires_at > now()`; RUNNING with a past expiry is a **lapsed** claim, which the next claiming start takes over. Every execution has a finite expiry (D11); nothing is live forever: the default TTL is 3600 s and a requested one is capped at 24 h |
@@ -341,8 +342,9 @@ UPDATE`): every insert into `task_instance`, `plan_member`, `execution` and
 `event` takes a `FOR KEY SHARE` on the referenced `task` row through its FK,
 and `FOR UPDATE` conflicts with that while `FOR NO KEY UPDATE` does not —
 STA-51's finding, applied. Registration locks `task` only through
-`transition_task()`, when an item's observation changes a status: `FOR NO
-KEY UPDATE`, in `task_id` order (the chunk's order).
+`transition_task()`, when an item's observation changes a status, and to
+overwrite a provisional identity (a row a completed task reference created):
+`FOR NO KEY UPDATE`, in one phase, in `task_id` order (the chunk's order).
 
 Dropped from v1: `task_data`, `is_phantom`, `latest_status_scope_key`,
 `latest_commit_hash`, `latest_status_event_id`, `latest_status_build_id`
@@ -383,6 +385,7 @@ Index `(environment_id, kind, app_name, generation DESC)`; unique
 | `task_pk` FK task                          | the completion this instance realises                                                                                                                                               |
 | `body` JSONB                               | all parameters, registry-mode dump; nested tasks as full dumps                                                                                                                      |
 | `expanded_at`                              | **the closure flag**: set when this instance's `requires()` was evaluated under its scope and every resulting edge recorded (zero edges included). NULL means "not yet looked for". |
+| `is_reference`                             | `NOT NULL DEFAULT false`: a completed task reference (STA-191), landed expanded with no edges and never scheduled (see The runnable rule)                                           |
 
 `UNIQUE (deployment_id, settings_hash, instance_hash)`; `UNIQUE (id,
 task_pk)` (target of the composite FK from `plan_member`); `UNIQUE (id,
@@ -506,7 +509,10 @@ failure). Drops `scope_key`, `build_config`,
 `commit_hash`. The active plan is found through `plan`, not stored twice.
 Adds `plan_only` (STA-150, set at create and never changed): a build that
 registers and runs nothing, created PENDING and ended REGISTERED; see
-"Plan-only builds" below.
+"Plan-only builds" below. Adds `allow_reference_completion` (STA-191, set at
+create and never changed): the build's completed task references may
+complete a task a real class has registered; see "Completed task
+references" below.
 
 The wake-up flags `needs_tick_at` and `tick_requested_at` are on
 **`build_wake`**, one row per build (PK `build_id`, composite FK onto
@@ -572,7 +578,8 @@ arbitration), locked in `task_id` order, and never in the same transaction as
 instance/edge/membership inserts except through the FK `KEY SHARE` locks
 STA-51 documented — the registration transaction takes no `FOR UPDATE` on
 `task` at all, and a `FOR NO KEY UPDATE` only where an observation changes a
-status (in `task_id` order, through `transition_task()`). Every composite FK in this design has its **scope** columns
+status (through `transition_task()`) or a real item overwrites a provisional
+identity, both in one `task_id`-ordered phase at the end of the chunk. Every composite FK in this design has its **scope** columns
 (`environment_id` and the keys it scopes) NOT NULL, because a PostgreSQL
 composite FK does not check a row in which any referencing column is NULL.
 The pointer columns on `task` (`claim_plan_id`, `execution_id`) and on
@@ -591,12 +598,59 @@ timestamp. Only a transition that changes the state writes.
   instance_hash, body,
   declared_upstreams: [instance_hash, ...] | null,   -- null = not expanded (pruned)
   observed_complete: true | false,                    -- the driver checked the target
-  observed_at }                                       -- when it checked (driver clock)
+  observed_at,                                        -- when it checked (driver clock)
+  is_reference: false }                               -- a completed task reference (below)
 ```
 
 Upstreams are named by `instance_hash`, never by `task_id`, because a scope
 may hold several instances of one completion. Limit keys are not part of the
 item: they are per claim, and travel on the claiming start.
+
+**Completed task references** (STA-191). A reference states an already
+built task by its `task_id` from a class other than the task's own: the
+task was built, but its class is gone or no longer validates its stored
+body.
+Its item carries `is_reference: true`, the referenced `task_id`, the
+reference class's namespace, name, version and output URI, and its own body
+and instance hash; it must be `observed_complete: true` with
+`declared_upstreams: []` (400 `reference_item_invalid` otherwise). It
+registers as an **instance of the referenced completion**
+(`task_instance.is_reference`), so a downstream depends on the referenced
+task itself and its id is unchanged. These rules make that safe:
+
+- **Identity.** A reference never takes part in the task identity
+  comparison, against the recorded row or another item of its chunk; within
+  a chunk the real items define the task's identity. A `task` row created
+  by a reference (the referenced task was built but never registered in
+  this registry environment) takes the reference's
+  identity with `identity_provisional = true`; the first real item to meet
+  it overwrites the four identity columns and clears the flag, with an
+  `UPDATE … WHERE identity_provisional` so that of two real chunks racing
+  over the row exactly one writes and the other compares against what it
+  wrote. The overwrite runs in the chunk's one `task`-lock phase, with the
+  observations' transitions, in `task_id` order. Real-vs-real conflicts are
+  unchanged.
+- **Reads.** A task's instances list its references after every real
+  instance, so a reader taking the newest instance as the task's own gets a
+  real body whenever one exists; references stay listed, flagged.
+- **Observation.** A reference's `observed_complete` completes the task
+  only while its identity is provisional (no real class has registered the
+  id); on any other task it is a no-op, decided under the task row lock, so
+  a reference never overrules the task's own class about whether its output
+  exists — a real class's invalidation stands, and a reference re-sent
+  afterwards leaves the member blocked (below). A build created with
+  `allow_reference_completion` opts out: its references' observations apply
+  like any other.
+- **Never scheduled.** The instance lands expanded with no edges, and the
+  frontier and the claim never hand it out (see "The runnable rule").
+
+**One construction per task id per plan, references included.** A
+reference is a construction of its id like any other, so a plan holding a
+reference and the task it references, or two references of one id, is 409
+`instance_conflict` — in one chunk, or when a yield or later chunk brings
+the second one. Different plans and builds may use different constructions
+of one id: the identity and provisional rules above are per task, not per
+plan.
 
 **Static phase.** The driver (bootstrap, resident engine, or a rollover tick)
 walks the DAG from the root instances under its scope. The walk stops at
@@ -618,7 +672,9 @@ POST /plans/{plan_id}/members   (chunk, ≤1000 items, post-order, sorted within
      land; anything else is 409 plan_sealed. For each item:
      task            insert-if-absent by task_id; an existing row must agree on namespace, name,
                      version and output_uri (409 task_identity_conflict otherwise — all four are
-                     identity-level, and first-write-wins would leave the row naming the wrong class)
+                     identity-level, and first-write-wins would leave the row naming the wrong class);
+                     a reference item is never compared, and a row it created is provisional until
+                     a real item overwrites it (above)
      task_instance   insert-if-absent by (scope, instance_hash) (409 instance_body_conflict)
      edges           insert-if-absent for declared_upstreams; each upstream must exist as an
                      instance in this scope (400) and is admitted to the plan if it is not
@@ -791,11 +847,24 @@ runnable(m)      := t.status ∈ ACTIONABLE AND m.excluded_at IS NULL
 running(m)       := t.status = RUNNING AND claim live            -- whoever holds it
 ```
 
-evaluated after the closure step above, over the active plan. A discovery
-job is executed by the tick (or the resident driver): it rehydrates
-`i.body` under the plan's scope, evaluates `requires()`, and registers the
-result through `POST /plans/{plan_id}/members` (same route, same
-idempotency), which sets the flag. A discovery job that fails — the class
+evaluated after the closure step above, over the active plan.
+
+One exception: a member whose instance is a **completed task
+reference** (`i.is_reference`) is never a discovery job and never
+runnable. Without it, invalidating the referenced task (another build
+observing its target gone) would make the reference member — expanded,
+with no upstreams — runnable, and a worker would run the reference. While
+the task is not COMPLETED and not under a live claim, the frontier lists
+the member under `blocked` with `reason: reference_incomplete`, so a build
+waiting on it is explainable; it is unblocked when the task completes
+elsewhere or is observed complete again (by a reference only in a build
+with `allow_reference_completion`, or while the task is provisional). A claiming start on such a member
+is 409 `reference_not_runnable`, whatever the task's status.
+
+A discovery job is executed by the tick (or the resident driver): it
+rehydrates `i.body` under the plan's scope, evaluates `requires()`, and
+registers the result through `POST /plans/{plan_id}/members` (same route,
+same idempotency), which sets the flag. A discovery job that fails — the class
 cannot be imported in the tick (`UnknownTaskClassError`), or `requires()`
 raises — **excludes the member** (`excluded_reason = discovery_failed`, with
 the error) rather than failing the global task: the failure is a property of

@@ -262,6 +262,17 @@ function InstanceFacts({
       <dd className={`${dd} font-mono text-xs break-all`}>{instance.instance_hash}</dd>
       <dt className={dt}>Instance id</dt>
       <dd className={`${dd} font-mono text-xs`}>{instance.id}</dd>
+      {instance.is_reference && (
+        <>
+          <dt className={dt}>Kind</dt>
+          <dd className={dd}>
+            <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-700 dark:bg-gray-700 dark:text-gray-300">
+              reference
+            </span>{" "}
+            completed task reference: states this task by id, never scheduled
+          </dd>
+        </>
+      )}
       <dt className={dt}>Created</dt>
       <dd className={dd}>{formatAbsoluteTime(instance.created_at)}</dd>
       <dt className={dt}>Expanded</dt>

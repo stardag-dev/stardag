@@ -7,6 +7,9 @@ export const MEMBERSHIP_HELP = {
   dynamic: "dynamic: yielded by a running task.",
   closure: "closure: admitted as an upstream of a member.",
   excluded: "excluded: given up on, not scheduled and not gating completion.",
+  reference:
+    "reference: a completed task reference, which states the task by id and is " +
+    "never run by this build.",
   attempts:
     "attempts: executions of the task under any of this build's plans, and how " +
     "many of them were interrupted or preempted.",
@@ -20,6 +23,7 @@ export const MEMBERSHIP_COLUMN_HELP = [
   MEMBERSHIP_HELP.dynamic,
   MEMBERSHIP_HELP.closure,
   MEMBERSHIP_HELP.excluded,
+  MEMBERSHIP_HELP.reference,
   MEMBERSHIP_HELP.attempts,
 ].join("\n");
 
@@ -47,7 +51,18 @@ export function membershipFacts(member: PlanMember): MembershipFact[] {
   }
   const admitted: AdmittedBy | null = member.admitted_by;
   if (admitted && admitted !== "root") {
-    facts.push({ key: admitted, label: admitted, help: MEMBERSHIP_HELP[admitted] });
+    facts.push({
+      key: admitted,
+      label: admitted,
+      help: MEMBERSHIP_HELP[admitted],
+    });
+  }
+  if (member.is_reference) {
+    facts.push({
+      key: "reference",
+      label: "reference",
+      help: MEMBERSHIP_HELP.reference,
+    });
   }
   if (member.excluded_at) {
     const reason = member.excluded_reason

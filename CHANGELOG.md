@@ -100,6 +100,53 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   network configuration** instead of looking up a private subnet, so it
   follows the API wherever it runs.
 
+### Server
+
+- **New: completed task references** (STA-191). A registration item may
+  carry `is_reference: true`: an already built task referenced by its
+  `task_id` from a class other than its own (the task was built, but its
+  class is gone or no longer validates its stored body). It registers as an instance
+  of the referenced completion, so downstream task ids are unchanged, and:
+
+  - it must be observed complete with `declared_upstreams: []` (400
+    `reference_item_invalid`), and lands expanded with no edges;
+  - it never takes part in the task identity comparison, so it never gets
+    `409 task_identity_conflict`. A task row it creates (the task was
+    built but never registered in this environment) is `identity_provisional` with the reference's
+    identity, until the first real registration overwrites it;
+  - its observation completes the task only while the identity is
+    provisional: on a task its own class has registered it is a no-op, so a
+    reference never overrules that class (an invalidation stands). A build
+    created with the new `allow_reference_completion: true` opts out, and
+    its references' observations apply like any other. The flag is stored
+    on the build and served on build reads;
+  - one construction per task id per plan, references included: a
+    reference and the real task, or two references, for one id in one plan
+    are 409 `instance_conflict`, like any two constructions. Different
+    plans and builds may use different constructions;
+  - it is never scheduled: the frontier never lists it as a discovery job
+    or runnable, lists it under the new `blocked` key with
+    `reason: reference_incomplete` while its task is not COMPLETED (after
+    an invalidation, say), and a claiming start on it is 409
+    `reference_not_runnable`.
+
+  Reads add `is_reference` on instances (task, instance and plan-graph
+  reads) and `identity_provisional` on tasks; all additions are additive.
+  An older registry refuses an item carrying the field (422), and builds
+  without references send nothing new. Migration: three boolean columns,
+  `NOT NULL` with default false, `task_instance.is_reference`,
+  `task.identity_provisional` and `build.allow_reference_completion`
+  (catalog-only). Finish the rollout before
+  any build registers a reference: an older server still serving would
+  misread reference rows. Rolling the image back is unsafe while any exist.
+  Task reads list a task's references after its real instances.
+
+### UI
+
+- A `reference` badge on plan members and on instance details for a
+  completed task reference, and a "registered by reference" note on a task
+  whose identity is still provisional.
+
 ## [0.31.0] — 2026-11-28
 
 SDK `0.31.0` and server `server-v0.10.0`: large DAGs, discovered faster and
