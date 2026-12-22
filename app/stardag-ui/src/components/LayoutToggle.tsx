@@ -1,6 +1,6 @@
 import { Panel, useReactFlow } from "@xyflow/react";
 import { useCallback } from "react";
-import type { LayoutDirection } from "./dagLayout";
+import { FIT_VIEW_PADDING, type LayoutDirection } from "./dagLayout";
 import { Tooltip } from "./ui/Tooltip";
 
 interface LayoutToggleProps {
@@ -19,14 +19,14 @@ export function LayoutToggle({
   const handleDirectionChange = useCallback(
     (newDirection: LayoutDirection) => {
       onDirectionChange(newDirection);
-      setTimeout(() => fitView({ padding: 0.2 }), 50);
+      setTimeout(() => fitView({ padding: FIT_VIEW_PADDING }), 50);
     },
     [onDirectionChange, fitView],
   );
 
   const handleResetLayout = useCallback(() => {
     onResetLayout();
-    setTimeout(() => fitView({ padding: 0.2 }), 50);
+    setTimeout(() => fitView({ padding: FIT_VIEW_PADDING }), 50);
   }, [onResetLayout, fitView]);
 
   return (

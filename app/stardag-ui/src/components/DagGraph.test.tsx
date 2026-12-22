@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PlanMember } from "../types/task";
 import type { PlanView } from "../utils/planGraph";
 
+const themeState = vi.hoisted(() => ({ theme: "light" as "light" | "dark" }));
+
 vi.mock("../context/ThemeContext", () => ({
-  useTheme: () => ({ theme: "light" }),
+  useTheme: () => ({ theme: themeState.theme }),
 }));
 
 import { DagGraph } from "./DagGraph";
@@ -137,4 +139,27 @@ describe("DagGraph fan-out batching", () => {
     await act(async () => fireEvent.keyDown(batch, { key: "Enter" }));
     expect(screen.getAllByText("Shard")).toHaveLength(8);
   });
+});
+
+describe("DagGraph color mode", () => {
+  afterEach(() => {
+    themeState.theme = "light";
+  });
+
+  it.each(["light", "dark"] as const)(
+    "puts the %s class on the flow container",
+    async (theme) => {
+      themeState.theme = theme;
+      const { container } = render(
+        <div style={{ width: 800, height: 600 }}>
+          <DagGraph view={fanOut(2)} selectedTaskId={null} onTaskClick={() => {}} />
+        </div>,
+      );
+      await screen.findAllByText("Shard");
+      const flow = container.querySelector(".react-flow");
+      const other = theme === "dark" ? "light" : "dark";
+      expect(flow).toHaveClass(theme);
+      expect(flow).not.toHaveClass(other);
+    },
+  );
 });
