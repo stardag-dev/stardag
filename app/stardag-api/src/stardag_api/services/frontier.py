@@ -12,6 +12,13 @@ For a member ``m`` of the active plan, with instance ``i`` and task ``t``::
                         AND NOT EXISTS edge(u -> i) WITH u.task.status <> COMPLETED
     running(m)       := t.status = RUNNING AND claim live
 
+and a member whose instance is a completed task reference
+(``i.is_reference``) is never a discovery job and never runnable: it
+states a completion, it does not produce one. While its task is not
+COMPLETED (and not running under someone's live claim) it is listed under
+``blocked`` with reason ``reference_incomplete``, so a build waiting on it
+is explainable.
+
 evaluated after the closure step, in the same transaction. The frontier is
 a hint; a claiming start re-checks the predicate under its lock.
 
@@ -52,6 +59,7 @@ from stardag_api.services.tx import retry_on_deadlock, transaction
 
 __all__ = [
     "ACTIONABLE_STATUSES",
+    "REFERENCE_INCOMPLETE",
     "Frontier",
     "FrontierMember",
     "attempt_counts",
@@ -79,6 +87,15 @@ class FrontierMember:
     #: runnable, so a tick waits until then rather than lingering out with
     #: nobody due back (STA-129). None for any other member.
     restart_expected_by: datetime | None = None
+    #: Blocked items only: why the member is neither runnable nor a
+    #: discovery job (``reference_incomplete``). None for any other member.
+    reason: str | None = None
+
+
+#: A completed task reference whose task is not COMPLETED: the registry
+#: never runs a reference, so the member waits for the task to complete
+#: elsewhere (or for its target to be observed again).
+REFERENCE_INCOMPLETE = "reference_incomplete"
 
 
 @dataclass(frozen=True)
@@ -92,6 +109,9 @@ class Frontier:
     runnable: list[FrontierMember] = field(default_factory=list)
     discovery_jobs: list[FrontierMember] = field(default_factory=list)
     running: list[FrontierMember] = field(default_factory=list)
+    #: Diagnostic: members that will not be handed out as they stand, each
+    #: with its ``reason``; today only ``reference_incomplete``.
+    blocked: list[FrontierMember] = field(default_factory=list)
     #: Diagnostic: sealed, and every non-excluded member COMPLETED.
     plan_complete: bool = False
     #: The closure step's outcome (a conflict fails the build).
@@ -137,7 +157,7 @@ async def get_frontier(
         now = utc_now()
         rows = (await session.execute(_members_query(plan.id))).all()
 
-        runnable, discovery, running = [], [], []
+        runnable, discovery, running, blocked = [], [], [], []
         plan_complete = plan.sealed_at is not None
         for row in rows:
             if row.excluded_at is not None:
@@ -155,6 +175,9 @@ async def get_frontier(
             )
             if live:
                 running.append(row)
+            elif row.is_reference:
+                if status != TaskStatus.COMPLETED:
+                    blocked.append(row)
             elif row.expanded_at is None:
                 if status != TaskStatus.COMPLETED:
                     discovery.append(row)
@@ -165,7 +188,8 @@ async def get_frontier(
         if build.status != BuildStatus.RUNNING:
             runnable, discovery = [], []
         bodies = await _bodies(
-            session, [r.instance_id for r in (*runnable, *discovery, *running)]
+            session,
+            [r.instance_id for r in (*runnable, *discovery, *running, *blocked)],
         )
         counts = await attempt_counts(
             session, build_id, [r.task_pk for r in (*runnable, *running)]
@@ -179,6 +203,7 @@ async def get_frontier(
             runnable=[_member(r, bodies, counts) for r in runnable],
             discovery_jobs=[_member(r, bodies) for r in discovery],
             running=[_member(r, bodies, counts, running=True) for r in running],
+            blocked=[_member(r, bodies, reason=REFERENCE_INCOMPLETE) for r in blocked],
             plan_complete=plan_complete,
             closure=closure,
             build_status=build.status,
@@ -205,6 +230,7 @@ def _members_query(plan_id: UUID):
             PlanMember.excluded_at,
             TaskInstance.instance_hash,
             TaskInstance.expanded_at,
+            TaskInstance.is_reference,
             Task.status,
             Task.claim_expires_at,
             Task.preempted_at,
@@ -266,6 +292,7 @@ def _member(
     counts: dict[UUID, tuple[int, int]] | None = None,
     *,
     running: bool = False,
+    reason: str | None = None,
 ) -> FrontierMember:
     attempts, interruptions = (counts or {}).get(row.task_pk, (0, 0))
     # Every claiming start and every restart clear ``preempted_at``, so on a
@@ -284,4 +311,5 @@ def _member(
         attempts=attempts,
         interruptions=interruptions,
         restart_expected_by=restart_expected_by,
+        reason=reason,
     )

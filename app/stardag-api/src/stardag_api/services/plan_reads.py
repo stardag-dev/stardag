@@ -223,6 +223,8 @@ class GraphMember:
     #: them that ended interrupted or preempted (as on the frontier).
     attempts: int
     interruptions: int
+    #: The member's instance is a completed task reference.
+    is_reference: bool = False
 
 
 @dataclass(frozen=True)
@@ -258,6 +260,7 @@ async def plan_graph(
                 PlanMember.task_pk,
                 PlanMember.instance_id,
                 TaskInstance.instance_hash,
+                TaskInstance.is_reference,
                 PlanMember.is_root,
                 PlanMember.admitted_by,
                 PlanMember.excluded_at,
@@ -318,6 +321,7 @@ async def plan_graph(
                 excluded_reason=r.excluded_reason,
                 attempts=counts.get(r.task_pk, (0, 0))[0],
                 interruptions=counts.get(r.task_pk, (0, 0))[1],
+                is_reference=r.is_reference,
             )
             for r in rows
         ],

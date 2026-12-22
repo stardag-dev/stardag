@@ -117,6 +117,15 @@ class Build(EnvironmentScopedMixin, Base):
         Boolean, nullable=False, default=False, server_default=false()
     )
 
+    # Opt-in, set at create and never changed: a completed task reference's
+    # observation in this build's plans completes the referenced task like
+    # any observation. Without it, a reference completes only a task whose
+    # identity is provisional (no real class has registered it): the task's
+    # own class, not a reference to it, decides whether its output exists.
+    allow_reference_completion: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+
     # Bumped on build-level lifecycle events (BUILD_RESUMED, BUILD_COMPLETED,
     # BUILD_FAILED, BUILD_CANCELLED, BUILD_EXIT_EARLY; initial creation sets
     # it via DEFAULT) and, as in v1, on task activity: every status change of

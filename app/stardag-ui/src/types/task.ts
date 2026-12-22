@@ -234,6 +234,9 @@ export interface PlanMember {
   // them that ended interrupted or preempted (as on the frontier).
   attempts: number;
   interruptions: number;
+  // The member's instance is a completed task reference: it states the
+  // completion by id and is never scheduled. Optional for an older server.
+  is_reference?: boolean;
 }
 
 /** An instance edge, `task_instance_dependency`, between two members. */
@@ -297,6 +300,9 @@ export interface TaskInstance {
   // The closure flag: requires() evaluated under this scope.
   expanded_at: string | null;
   created_at: string;
+  // A completed task reference: this completion stated by another class,
+  // by id, and never scheduled. Optional for an older server.
+  is_reference?: boolean;
 }
 
 /**
@@ -327,6 +333,10 @@ export interface TaskSummary {
   // older server, which sends neither.
   tags?: string[];
   description?: string | null;
+  // The identity (namespace, name, version, output URI) was set by a
+  // completed task reference: the task's own class has not registered it.
+  // Optional for an older server.
+  identity_provisional?: boolean;
 }
 
 /** A completion with its instances in the environment, newest first. */

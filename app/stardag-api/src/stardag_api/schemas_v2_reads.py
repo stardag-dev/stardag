@@ -102,6 +102,8 @@ class PlanGraphMemberResponse(BaseModel):
     excluded_reason: ExclusionReason | None
     attempts: int
     interruptions: int
+    #: The member's instance is a completed task reference.
+    is_reference: bool = False
 
 
 class PlanGraphEdgeResponse(BaseModel):
@@ -143,6 +145,9 @@ class TaskInstanceResponse(BaseModel):
     body: dict[str, Any]
     expanded_at: datetime | None
     created_at: datetime
+    #: A completed task reference: an instance of this completion stated by
+    #: another class, by id. Never scheduled.
+    is_reference: bool = False
 
 
 class TaskSummaryResponse(BaseModel):
@@ -171,6 +176,10 @@ class TaskSummaryResponse(BaseModel):
     #: set by ``PATCH /tasks/{task_id}``, outside every hash.
     tags: list[str] = Field(default_factory=list)
     description: str | None = None
+    #: The identity fields (namespace, name, version, output URI) were set by
+    #: a completed task reference, not by the task's own class; the first
+    #: real registration of the task replaces them.
+    identity_provisional: bool = False
 
 
 class TaskResponse(TaskSummaryResponse):
@@ -194,6 +203,8 @@ class InstanceResponse(BaseModel):
     body: dict[str, Any]
     created_at: datetime
     expanded_at: datetime | None
+    #: A completed task reference (see :class:`TaskInstanceResponse`).
+    is_reference: bool = False
 
 
 class TaskAnnotateRequest(BaseModel):

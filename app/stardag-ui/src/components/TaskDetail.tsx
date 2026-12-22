@@ -178,7 +178,11 @@ export function TaskDetail({
       }
       setTask((t) =>
         t && t.task_id === saved.task_id
-          ? { ...t, tags: saved.tags ?? [], description: saved.description ?? null }
+          ? {
+              ...t,
+              tags: saved.tags ?? [],
+              description: saved.description ?? null,
+            }
           : t,
       );
     },
@@ -233,6 +237,12 @@ export function TaskDetail({
           {task?.version && (
             <p className="text-sm text-gray-500 dark:text-gray-400">
               Version {task.version}
+            </p>
+          )}
+          {task?.identity_provisional && (
+            <p className="text-sm text-gray-500 dark:text-gray-400">
+              Registered by reference: the name, version and output shown are the
+              reference&rsquo;s, until the task&rsquo;s own class registers it
             </p>
           )}
           {context?.member && (

@@ -7,7 +7,8 @@
   match.
 - ``GET /tasks/{task_id}`` (:func:`get_task`): a ``task`` row holds no
   parameters, so a completion is returned with its **instances** — each a
-  body under one scope — newest first. Which body to rehydrate is the
+  body under one scope — newest first, completed task references after
+  every real instance (a reference's body is another class's). Which body to rehydrate is the
   caller's choice (they are different constructions of one promise). The
   claim's holder is named by plan and build.
 - ``GET /tasks`` (:func:`list_tasks`): completions, most recent status
@@ -142,6 +143,8 @@ class InstanceView:
     body: dict[str, Any]
     expanded_at: datetime | None
     created_at: datetime
+    #: A completed task reference (stated by another class, by id).
+    is_reference: bool = False
 
 
 @dataclass(frozen=True)
@@ -167,6 +170,9 @@ class TaskView:
     #: description, mutable and outside every hash.
     tags: list[str] = field(default_factory=list)
     description: str | None = None
+    #: The identity columns were set by a completed task reference: no
+    #: real registration of the task has been seen yet.
+    identity_provisional: bool = False
     instances: list[InstanceView] = field(default_factory=list)
 
     @classmethod
@@ -193,6 +199,7 @@ class TaskView:
             execution_id=task.execution_id,
             tags=list(task.tags or []),
             description=task.description,
+            identity_provisional=task.identity_provisional,
             instances=instances or [],
         )
 
@@ -201,7 +208,8 @@ async def get_task(
     session: AsyncSession, environment_id: UUID, task_id: str, *, limit: int = 50
 ) -> TaskView:
     """A completion in the caller's environment and its instances, newest
-    first (at most ``limit``)."""
+    first (at most ``limit``), completed task references after every real
+    instance (still listed, flagged ``is_reference``)."""
     row = (
         await session.execute(
             _with_claim_build(select(Task)).where(
@@ -219,7 +227,14 @@ async def get_task(
                 TaskInstance.environment_id == environment_id,
                 TaskInstance.task_pk == task.id,
             )
-            .order_by(TaskInstance.created_at.desc(), TaskInstance.id.desc())
+            .order_by(
+                # Real instances first: a reference's body is another
+                # class's, so a reader that takes "the newest instance" as
+                # the task's own must not get one while a real one exists.
+                TaskInstance.is_reference,
+                TaskInstance.created_at.desc(),
+                TaskInstance.id.desc(),
+            )
             .limit(max(1, min(limit, MAX_LIST_LIMIT)))
         )
     ).all()
@@ -235,6 +250,7 @@ async def get_task(
                 body=i.body,
                 expanded_at=i.expanded_at,
                 created_at=i.created_at,
+                is_reference=i.is_reference,
             )
             for i in instances
         ],
@@ -398,6 +414,7 @@ class InstanceDetailView:
     body: dict[str, Any]
     created_at: datetime
     expanded_at: datetime | None
+    is_reference: bool = False
 
 
 async def get_instance(
@@ -437,6 +454,7 @@ async def get_instance(
         body=instance.body,
         created_at=instance.created_at,
         expanded_at=instance.expanded_at,
+        is_reference=instance.is_reference,
     )
 
 
