@@ -330,12 +330,13 @@ instead.
   references has nothing to do.
 - **Static only.** Declare it where the build sees it before anything
   runs: in a `requires()` (or a field a `requires()` returns), or as a
-  build root. A `run()` that yields a reference the build did not declare
-  statically, directly or in the closure of what it yields, fails with
-  `sd.ReferenceYieldedError` before anything it yielded is checked. A
-  yield may reach a reference the build's static plan already holds. A
-  Modal worker or a process-pool subprocess does not know the static plan,
-  so there every yielded reference is refused. For a dynamic dependency on
+  build root. A `run()` that yields a reference fails with
+  `sd.ReferenceYieldedError` before anything it yielded is checked. One
+  reached through the closure of a yielded task is refused too, unless the
+  same reference is a registered member of the build's static plan (a
+  reference root is not: it is only checked). A Modal worker or a
+  process-pool subprocess does not know the static plan, so there every
+  such reference is refused. For a dynamic dependency on
   a built task whose class is gone, yield `MyTask.ref(...)` or an
   [external task](#when-there-never-was-a-stardag-task-external-tasks)
   instead.

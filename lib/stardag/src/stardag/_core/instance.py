@@ -625,13 +625,6 @@ class SeenInstances:
     def __contains__(self, task_id: object) -> bool:
         return task_id in self._first
 
-    def reference_ids(self) -> frozenset[UUID]:
-        """The task ids whose recorded construction is a completed task
-        reference."""
-        from stardag._core.completed_reference import is_reference
-
-        return frozenset(i for i, (t, _) in self._first.items() if is_reference(t))
-
     def path_of(self, task_id: UUID) -> str | None:
         """The construction path recorded for ``task_id``'s first
         construction, if it was observed with one."""

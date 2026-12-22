@@ -31,7 +31,7 @@ from __future__ import annotations
 import abc
 import asyncio
 from functools import cached_property
-from collections.abc import Collection, Iterable
+from collections.abc import Iterable
 from typing import Annotated, Any, ClassVar, NoReturn
 from uuid import UUID
 
@@ -81,33 +81,23 @@ def is_reference(task: Any) -> bool:
     return isinstance(task, CompletedTaskReferenceABC)
 
 
-def refuse_yielded_references(
-    yielder: BaseTask,
-    yielded: Iterable[Any],
-    *,
-    static_references: Collection[UUID] = frozenset(),
-) -> None:
+def refuse_yielded_references(yielder: BaseTask, yielded: Iterable[Any]) -> None:
     """Raise :class:`~stardag.exceptions.ReferenceYieldedError` if ``yielder``
-    yielded a completed task reference that is not one of the build's
-    ``static_references``.
+    yielded a completed task reference.
 
-    References are static only: one the build declared statically (in its
-    static plan or as a root, so checked before anything ran) may be
-    yielded again; any other is refused. Every driver of a yield calls this
-    on the yielded batch before anything else, a completion fast path
-    included, so the error fails the yielding task. A driver that does not
-    know the build's static plan (a Modal worker, a process-pool
-    subprocess) passes none, and refuses every yielded reference.
-
-    Only the batch itself is checked: a reference deeper in the closure of
-    an incomplete yielded task is refused by the yield's discovery walk
-    (``walk_aio(..., yielded_by=...)``) by the same rule. One under a
-    complete yielded task is never expanded there, so never checked.
+    References are static only, and one yielded directly is always refused.
+    Every driver of a yield calls this on the yielded batch before anything
+    else, a completion fast path included, so the error fails the yielding
+    task. A reference deeper in the closure of an incomplete yielded task is
+    the yield's discovery walk's to judge (``walk_aio(..., yielded_by=...)``):
+    allowed only if the same reference is a registered member of the
+    build's static plan. One under a complete yielded task is never
+    expanded there, so never checked.
     """
     from stardag.exceptions import ReferenceYieldedError
 
     for task in yielded:
-        if is_reference(task) and task.id not in static_references:
+        if is_reference(task):
             raise ReferenceYieldedError(
                 type(yielder).__name__, type(task).__name__, str(task.id)
             )
@@ -139,9 +129,9 @@ class CompletedTaskReferenceABC(BaseTask, abc.ABC):
 
     A reference is static only: declare it in a ``requires()`` (or a field
     one returns), or pass it as a build root. A ``run()`` that yields one
-    the build did not declare statically, directly or in the closure of
-    what it yields, fails with
-    :class:`~stardag.exceptions.ReferenceYieldedError`.
+    fails with :class:`~stardag.exceptions.ReferenceYieldedError`, and so
+    does one reached through the closure of a yielded task, unless the same
+    reference is a registered member of the build's static plan.
 
     Use it for a task that was built, here or elsewhere, when the class that
     produced it is gone or no longer validates its stored body

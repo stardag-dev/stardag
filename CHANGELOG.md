@@ -50,17 +50,18 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   resume keeps the build's own value; passing true for a build created
   without it raises `ValueError`.
 - **References are static only.** Declare one in a `requires()` or pass
-  it as a build root. A `run()` that yields a reference the build did not
-  declare statically, directly or in the closure of what it yields, fails
-  that task with `sd.ReferenceYieldedError` (also a `TypeError`). Every
-  driver (resident, sequential, process pool, Prefect, Modal workers)
-  checks the yielded batch before any completeness check of the yield, and
-  the yield's discovery walk checks what it reaches deeper (a `Task.ref`
-  included). A reference whose task id is in the build's static plan may be
-  reached again; static registration ends before anything runs, so this
-  does not depend on build order. A Modal worker and a process-pool
-  subprocess do not know the static plan and refuse every yielded
-  reference. External tasks stay yieldable.
+  it as a build root. A `run()` that yields a reference fails that task
+  with `sd.ReferenceYieldedError` (also a `TypeError`): every driver
+  (resident, sequential, process pool, Prefect, Modal workers) checks the
+  yielded batch before any completeness check of the yield. One reached
+  deeper, through the closure of a yielded task (a `Task.ref` included),
+  is refused by the yield's discovery walk unless the same reference is a
+  registered member of the build's static plan; a different construction
+  of its id still raises `InstanceConflictError`, and a reference root is
+  not a member (it is only checked). Static registration ends before
+  anything runs, so this does not depend on build order. A Modal worker and
+  a process-pool subprocess do not know the static plan and refuse every
+  reference a yield reaches. External tasks stay yieldable.
   - Known gap: a complete yielded task is registered unexpanded, so a
     reference in its closure is not checked if a later discovery (the
     task having been invalidated) expands it.

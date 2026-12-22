@@ -54,6 +54,7 @@ from stardag.build._registration import (
     drop_reference_roots,
     drop_reference_roots_aio,
     seen_with_reference_roots,
+    static_reference_ids,
     walk_aio,
     yield_batches,
 )
@@ -332,9 +333,7 @@ class _SequentialEngine:
                 while (yielded := await self.runner.step(result)) is not _DONE:
                     deps = flatten_task_struct(typing.cast(TaskStruct, yielded))
                     # References are static only: yielding one fails the task.
-                    refuse_yielded_references(
-                        task, deps, static_references=self.static_references
-                    )
+                    refuse_yielded_references(task, deps)
                     batches, deps = await self._walk_more(task, deps)
                     await self.session.send_yield(task, execution_id, batches)
                     for dep in deps:
@@ -366,9 +365,9 @@ class _SequentialEngine:
                 registry=session.registry,
             )
             self.walk.seen = walk.seen
-            # The references the build declared statically (its static walk
-            # and reference roots): a yield may reach these again, no other.
-            self.static_references = walk.seen.reference_ids()
+            # The references the static walk registered as members: a yield's
+            # walk may reach these again (never yield them directly).
+            self.static_references = static_reference_ids(walk)
             self._add(walk)
             await session.open(
                 self.roots, resume_build_id=resume_build_id, description=description

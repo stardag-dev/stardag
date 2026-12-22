@@ -150,6 +150,14 @@ def registration_item(
 # -----------------------------------------------------------------------------
 
 
+def static_reference_ids(walk: Walk) -> frozenset[UUID]:
+    """The task ids of the completed task references ``walk`` (a build's
+    static walk) reached, so registered as members. Reference roots are not
+    among them: they are checked and dropped before the walk, never
+    registered."""
+    return frozenset(t.id for t in walk.order if is_reference(t))
+
+
 def seen_with_reference_roots(roots: Sequence[BaseTask]) -> SeenInstances:
     """A :class:`~stardag._core.instance.SeenInstances` holding the completed
     task references among ``roots``.
@@ -382,10 +390,11 @@ async def walk_aio(
             only. The walk stops at complete tasks, so a reference under a
             complete yielded task is never reached.
         static_references: With ``yielded_by``, the task ids of the
-            references the build declared statically (its static walk and
-            reference roots), which a yield may reach again. Static
-            registration ends before anything runs, so the answer does not
-            depend on build order.
+            references the build's static walk registered as members (see
+            :func:`static_reference_ids`), which a yield's walk may reach
+            again; the walk's shared ``seen`` still refuses a different
+            construction of one. Static registration ends before anything
+            runs, so the answer does not depend on build order.
         registry: Where a ``TaskRef`` among the roots, or returned by a
             ``requires()``, is hydrated from. Default: the configured
             registry. The walk's ``roots`` are the hydrated tasks: a caller

@@ -329,15 +329,50 @@ def test_a_statically_declared_reference_may_be_reached_by_a_yield(
 
 
 @pytest.mark.parametrize("engine_name", ["build", "build_sequential"])
-def test_a_static_reference_yielded_directly_is_allowed(
+def test_a_static_reference_yielded_directly_is_refused(
     engine_name: str, default_in_memory_fs_target: Target
 ):
+    """Yielding a reference is refused even when the build declared the same
+    reference statically: it buys nothing."""
     ROWS["k"] = 5
     row = Row(task_id=uuid4(), key="k")
     root = Holder(parts=[AddOne(upstream=row)], later=row)
-    summary = getattr(sd, engine_name)(root, registry=InMemoryRegistry())
-    assert summary.status == BuildExitStatus.SUCCESS
-    assert root.load() == 5
+    with pytest.raises(sd.ReferenceYieldedError):
+        getattr(sd, engine_name)(root, registry=InMemoryRegistry())
+    assert "resumed" not in RAN
+
+
+@pytest.mark.parametrize("engine_name", ["build", "build_sequential"])
+def test_a_root_only_reference_reached_by_a_yield_is_refused(
+    engine_name: str, default_in_memory_fs_target: Target
+):
+    """A reference root is checked and dropped, never registered, so it is
+    not a static member: a yield's walk reaching it refuses it."""
+    ROWS["k"] = 1
+    row = Row(task_id=uuid4(), key="k")
+    yielder = Yields(dep=AddOne(upstream=row))
+    with pytest.raises(sd.ReferenceYieldedError):
+        getattr(sd, engine_name)([row, yielder], registry=InMemoryRegistry())
+    assert "Yields resumed" not in RAN
+
+
+@pytest.mark.parametrize("engine_name", ["build", "build_sequential"])
+def test_another_construction_of_a_static_reference_still_conflicts(
+    engine_name: str, default_in_memory_fs_target: Target
+):
+    """The exemption is by task id, but the walk's shared conflict check
+    still holds: a yield reaching a different construction of a static
+    reference's id raises ``InstanceConflictError``."""
+    ROWS["k"] = 1
+    ROWS["other"] = 2
+    static = Row(task_id=uuid4(), key="k")
+    other = Row(task_id=static.task_id, key="other")
+    root = Holder(
+        parts=[AddOne(upstream=static)], later=Sum(parts=[other, Produced(value=9)])
+    )
+    with pytest.raises(sd.InstanceConflictError):
+        getattr(sd, engine_name)(root, registry=InMemoryRegistry())
+    assert "resumed" not in RAN
 
 
 def test_the_modal_reporter_refuses_a_reference_deeper_in_a_yield(

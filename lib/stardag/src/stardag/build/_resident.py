@@ -56,6 +56,7 @@ from stardag.build._registration import (
     Walk,
     drop_reference_roots_aio,
     seen_with_reference_roots,
+    static_reference_ids,
     walk_aio,
     yield_batches,
 )
@@ -299,8 +300,8 @@ class _ResidentEngine:
         self.count = TaskCount()
         self.states: dict[UUID, TaskExecutionState] = {}
         self.walk: Walk | None = None
-        # The references the build declared statically (its static walk and
-        # reference roots): a yield may reach these again, and no other.
+        # The references the static walk registered as members: a yield's
+        # walk may reach these again (never yield them directly), no other.
         self.static_references: frozenset[UUID] = frozenset()
         self.executing: set[UUID] = set()
         self.pending: dict[UUID, asyncio.Task] = {}
@@ -349,7 +350,7 @@ class _ResidentEngine:
             registry=self.session.registry,
         )
         self.walk = walk
-        self.static_references = walk.seen.reference_ids()
+        self.static_references = static_reference_ids(walk)
         self._add_walk(walk)
 
     async def discover_dynamic(self, parent: BaseTask, deps: list[BaseTask]) -> list:
@@ -551,9 +552,7 @@ class _ResidentEngine:
         deps = flatten_task_struct(result)
         try:
             # References are static only: yielding one fails the task.
-            refuse_yielded_references(
-                task, deps, static_references=self.static_references
-            )
+            refuse_yielded_references(task, deps)
             batches = await self.discover_dynamic(task, deps)
             if not reports:
                 await self.session.send_yield(task, state.execution_id, batches)

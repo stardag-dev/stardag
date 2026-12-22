@@ -52,6 +52,7 @@ from stardag.build._registration import (
     DEFAULT_MAX_CONCURRENT_DISCOVER,
     drop_reference_roots_aio,
     seen_with_reference_roots,
+    static_reference_ids,
     walk_aio,
     yield_batches,
 )
@@ -113,8 +114,8 @@ class _PrefectTaskRunWrapper:
     ):
         self.session = session
         self.task_executor = task_executor
-        # The references the build declared statically (its static walk and
-        # reference roots): a yield may reach these again, and no other.
+        # The references the static walk registered as members: a yield's
+        # walk may reach these again (never yield them directly), no other.
         self.static_references = static_references
         self.execution_ids: dict[UUID, UUID | None] = {}
         self.renewals: dict[UUID, typing.Any] = {}
@@ -369,7 +370,7 @@ async def build_aio(
             before_run_callback=before_run_callback,
             on_complete_callback=on_complete_callback,
             fail_mode=fail_mode,
-            static_references=walk.seen.reference_ids(),
+            static_references=static_reference_ids(walk),
         )
 
         task_id_to_future: dict[UUID, PrefectConcurrentFuture | None] = {}
@@ -577,11 +578,7 @@ async def _build_dag_recursive(
                         requires = next(gen)
                         # References are static only: yielding one fails the
                         # task, before the completeness fast path below.
-                        refuse_yielded_references(
-                            task,
-                            flatten_task_struct(requires),
-                            static_references=run_wrapper.static_references,
-                        )
+                        refuse_yielded_references(task, flatten_task_struct(requires))
                         deps = await resolve_refs_aio(
                             flatten_task_struct(requires), registry
                         )
@@ -591,9 +588,7 @@ async def _build_dag_recursive(
                             logger.debug("All deps complete")
                             requires = next(gen)
                             refuse_yielded_references(
-                                task,
-                                flatten_task_struct(requires),
-                                static_references=run_wrapper.static_references,
+                                task, flatten_task_struct(requires)
                             )
                             deps = await resolve_refs_aio(
                                 flatten_task_struct(requires), registry
@@ -609,9 +604,7 @@ async def _build_dag_recursive(
                         # Cast for type checker - we've verified it's not a generator
                         task_struct: TaskStruct = result  # type: ignore[assignment]
                         refuse_yielded_references(
-                            task,
-                            flatten_task_struct(task_struct),
-                            static_references=run_wrapper.static_references,
+                            task, flatten_task_struct(task_struct)
                         )
                         deps = await resolve_refs_aio(
                             flatten_task_struct(task_struct), registry
