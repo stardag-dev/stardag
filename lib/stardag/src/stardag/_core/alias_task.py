@@ -30,7 +30,8 @@ def _warn_deprecated(stacklevel: int) -> None:
     warnings.warn(
         "AliasTask is deprecated: use MyTask.ref(task_id, instance_id=...) "
         "(see 'stardag tasks ref <task-id>'), which is typed and hydrated from "
-        "the registry at build start.",
+        "the registry at build start; or, if MyTask's class is gone, a "
+        "subclass of sd.CompletedTaskReferenceABC.",
         DeprecationWarning,
         stacklevel=stacklevel,
     )
@@ -60,9 +61,12 @@ class AliasTask(Task[LoadedT], Generic[LoadedT]):
         Use :meth:`Task.ref <stardag.Task.ref>` instead:
         ``MyTask.ref(task_id, instance_id=...)`` is typed, needs no pickled
         loaded type, and is hydrated from the registry at build start, so
-        the registry stores the real task body. ``AliasTask`` emits a
-        ``DeprecationWarning`` when constructed and will be removed in a
-        future release.
+        the registry stores the real task body. When the referenced task's
+        class is gone (the case this class was meant for), subclass
+        :class:`~stardag.CompletedTaskReferenceABC` instead: it needs only
+        the task id and a way to check, and optionally load, the output.
+        ``AliasTask`` emits a ``DeprecationWarning`` when constructed and
+        will be removed in a future release.
 
     The purpose of `AliasTask` is to reference the output of another task that has been
     completed but can no longer be directly instantiated, for example due to breaking

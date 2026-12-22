@@ -17,6 +17,10 @@ detailed reference.
       the current environment: use the registry, with
       [`TrainedModel.ref(...)`](../how-to/reference-existing-tasks.md) or
       `TrainedModel.from_registry(...)`. No store is needed.
+    - **The class is gone, or Stardag did not build the asset**: implement
+      a [completed task reference](../how-to/reference-existing-tasks.md#when-the-class-is-gone-completed-task-references)
+      (`sd.CompletedTaskReferenceABC`), which depends on the output by task
+      id with unchanged downstream ids, without the producing class.
     - **Register key instances in the production environment** (or
       whichever environment matters), so they stay searchable there with
       tags and descriptions. The registry is the record of what ran; the
@@ -284,7 +288,10 @@ identity check as every handle above.
 - **`AliasTask` is deprecated.** Replace
   `sd.AliasTask[Model].from_registry(task_id)` with
   `TrainedModel.ref(task_id, instance_id=...)`, or pin it in the store with
-  `stardag tasks ref <task-id> --write`. See
+  `stardag tasks ref <task-id> --write`. If `TrainedModel` itself is gone,
+  implement a
+  [completed task reference](../how-to/reference-existing-tasks.md#when-the-class-is-gone-completed-task-references)
+  instead. See
   [Migrating from `AliasTask`](../how-to/reference-existing-tasks.md#migrating-from-aliastask).
 - **`sd.TaskRef` is now the typed reference.** The former dataclass of a
   task's name, version, id and slug is `sd.TaskSlug`. `sd.TaskRef.from_task`

@@ -195,7 +195,9 @@ nothing carries over from the code that planned the build.
 Two things cannot roll over: a root whose _task id_ changed under the new
 code, and a task the new deployment cannot rebuild — its class is gone, or
 no longer covered by the deployment's `task_modules`. Both fail the build;
-re-trigger as a new build.
+re-trigger as a new build. To keep building on the outputs of a task whose
+class you removed, depend on them through a
+[completed task reference](reference-existing-tasks.md#when-the-class-is-gone-completed-task-references).
 
 **Branches.** A branch that should run beside production is another app
 with its own name and its own single live deployment. A convention, not a

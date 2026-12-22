@@ -6,6 +6,35 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ## [Unreleased]
 
+### SDK
+
+- **New: `sd.CompletedTaskReferenceABC`, completed task references**
+  (STA-191). Depend on a task that is already built, or on an asset Stardag
+  did not build, by its task id, with unchanged downstream ids, and without
+  the class that produced it. `MyTask.ref(...)` rebuilds the real task and
+  so needs its class; a completed task reference does not. A subclass
+  implements `complete()` (or `complete_aio()`), and optionally `load()` by
+  also subclassing `sd.LoadableTask[T]`, which makes it fit
+  `sd.TaskLoads[T]`. Its id is `task_id`; every other field (`description`,
+  and any the subclass adds) is kept in the instance body only. It is an
+  ordinary task class, so workers rehydrate it from its body; no pickled
+  types, unlike `AliasTask`.
+- A reference is never run. Every build path treats it as a leaf and
+  checks it before registering or running anything; an incomplete one fails
+  the build up front with `sd.ReferenceIncompleteError`, naming each
+  incomplete reference. `run()` raises `sd.ReferenceNotRunnableError`.
+- **Needs a registry that supports references.** A reference is registered
+  with a new `is_reference` flag on its registration item; an older
+  registry refuses it, and the build fails with
+  `sd.ReferencesUnsupportedError` (upgrade the registry). The flag is only
+  sent for a reference, so builds without references are unchanged and keep
+  working against an older registry.
+- The in-memory test registry follows the registry's reference rules: a
+  reference never conflicts with the referenced task's identity, and a
+  malformed reference item is refused.
+- `AliasTask`'s deprecation now points at completed task references for the
+  case it was meant for, a referenced class that is gone.
+
 ### Infrastructure (AWS CDK)
 
 - **New: settings for the infrastructure's main fixed costs** (STA-190), as

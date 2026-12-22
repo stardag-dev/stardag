@@ -25,6 +25,10 @@ the workflow from registering a task to pinning and testing it — see
       `TrainedModel.from_store(...)` loads a reviewed copy kept in the
       repository, eagerly, with no registry. A reference is the handle for
       ad hoc work against the current environment.
+    - **When the class is gone, or Stardag never built the asset**, `ref`
+      cannot help: it rebuilds the real task. Implement a
+      [completed task reference](#when-the-class-is-gone-completed-task-references)
+      instead, which needs only the task id and a way to check the output.
 
 ## The problem: constants that re-key
 
@@ -295,18 +299,162 @@ would fail a build. An unpinned reference reads the most recently seeded
 instance of its task. Seeding an instance again is a no-op with the same
 body and an error with a different one.
 
+## When the class is gone: completed task references
+
+`MyTask.ref(...)` rebuilds the real task from its stored body, so it needs
+the class that produced it, importable and still able to validate that
+body. Two cases have no such class:
+
+- **The producing class is gone**, or was changed incompatibly: it was
+  deleted, renamed, or its fields moved on, but its outputs are still there
+  and downstream work should keep building on them under the same ids.
+- **The asset was not built by Stardag**: a table loaded by another
+  system, files delivered by a vendor. There is no class, and there may be
+  no registered task at all.
+
+For both, subclass `sd.CompletedTaskReferenceABC`. A reference names a
+completed task by its id and says how to check, and optionally load, its
+output — nothing else:
+
+- **Same downstream ids.** Its id _is_ `task_id`, and in a parent's hash it
+  contributes `{"id": task_id}`, exactly what the real task contributes. A
+  task given the reference has the same id as with the real task.
+- **Only `task_id` counts.** `description`, and any field you add (a URI, a
+  table name), is kept in the instance body but changes no id.
+- **Never run.** It has no upstreams. Every build checks its `complete()`
+  before registering or running anything, and refuses to start if any
+  reference is not complete (`sd.ReferenceIncompleteError`, naming each
+  one). Calling `run()` raises `sd.ReferenceNotRunnableError`.
+- **Loadable by choice.** Also subclass `sd.LoadableTask[T]` and implement
+  `load()`: the reference then fits any `sd.TaskLoads[T]` field, and a type
+  checker treats it so. Without it, it fits only fields taking any task
+  (`sd.SubClass[sd.BaseTask]`).
+- **An ordinary task class.** Define it in an importable module, like any
+  task: its fields travel in the instance body, so remote workers rehydrate
+  it and a downstream `run()` can call `load()` there.
+
+Implement `complete()` (or `complete_aio()`; the other delegates to it).
+
+### The producing class is gone
+
+Point the reference at the output the old task wrote, and give it the id
+the old task had (the registry UI or `stardag tasks list` shows it):
+
+```python fixture:default_in_memory_fs_target
+import stardag as sd
+from stardag.target.serialize import get_serializer
+
+
+class Scores(sd.Task[list[int]]):  # the class that will be removed
+    season: int
+
+    def run(self):
+        self._save([self.season, 7])
+
+
+old = Scores(season=2025)
+old.run()
+OLD_ID, OLD_URI = old.id, old.target().uri  # all that is kept
+
+
+class ScoresOutput(sd.CompletedTaskReferenceABC, sd.LoadableTask[list[int]]):
+    """The output of the removed ``Scores`` task, by URI."""
+
+    uri: str
+
+    def complete(self) -> bool:
+        return sd.get_file_target(self.uri).exists()
+
+    def load(self) -> list[int]:
+        return get_serializer(list[int]).load(sd.get_file_target(self.uri))
+
+
+class Report(sd.Task[int]):
+    scores: sd.TaskLoads[list[int]]
+
+    def requires(self):
+        return self.scores
+
+    def run(self):
+        self._save(sum(self.scores.load()))
+
+
+scores = ScoresOutput(task_id=OLD_ID, uri=OLD_URI, description="2025 scores")
+report = Report(scores=scores)
+assert report.id == Report(scores=old).id  # downstream ids are unchanged
+sd.build(report)
+assert report.load() == 2032
+```
+
+### An asset Stardag did not build
+
+The id is whatever you choose to name the asset by: a fixed UUID in code
+is enough. The registry has no task under it the first time, and records
+one when a build with the reference registers.
+
+```python
+from uuid import UUID
+
+import stardag as sd
+
+PRICES = {"2026-12-01": 101.5}  # stands in for a table another system loads
+
+
+class PriceRow(sd.CompletedTaskReferenceABC, sd.LoadableTask[float]):
+    day: str
+
+    def complete(self) -> bool:
+        return self.day in PRICES
+
+    def load(self) -> float:
+        return PRICES[self.day]
+
+
+price = PriceRow(
+    task_id=UUID("2b0e6a8e-3f0c-4f7e-9a59-0d7c1b6f4c11"),
+    day="2026-12-01",
+    description="Closing price, loaded by the pricing pipeline",
+)
+assert price.complete() and price.load() == 101.5
+```
+
+A different `day` is a different asset, so give it a different id: a
+reference's fields do not change its id, so two references with one
+`task_id` are two ways of asking for one completion, and a build holding
+both is refused as an instance conflict.
+
+### In the registry
+
+A reference is registered as an instance of the task it names, flagged as
+a reference, under its own class. It is never scheduled: invalidating the
+referenced task leaves the reference blocked, not run. If a real task with
+the same id is registered later, it is recorded under its own class as
+usual, with no conflict.
+
+Registering a build that holds a reference needs a registry that supports
+them. An older one refuses it, and the build fails with
+`sd.ReferencesUnsupportedError`; upgrade the registry. Builds without
+references are unaffected.
+
 ## Migrating from `AliasTask`
 
 `AliasTask` is deprecated. It needed the loaded type pickled into its body,
 which registry rehydration refuses, and it was not typed by the referenced
-class. Replace
+class. What replaces it depends on whether the referenced class still
+exists:
 
-```{.python notest}
-sd.AliasTask[Model].from_registry(task_id)
-```
+- **It does:** replace
 
-with
+  ```{.python notest}
+  sd.AliasTask[Model].from_registry(task_id)
+  ```
 
-```{.python notest}
-TrainedModel.ref(task_id, instance_id=...)
-```
+  with
+
+  ```{.python notest}
+  TrainedModel.ref(task_id, instance_id=...)
+  ```
+
+- **It is gone** (the case `AliasTask` was meant for): implement a
+  [completed task reference](#when-the-class-is-gone-completed-task-references)
+  that checks and loads the output by URI.
