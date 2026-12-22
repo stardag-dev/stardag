@@ -108,8 +108,10 @@ STARDAG_MODAL_TEST_PROFILE=<your-dev-profile> tox -e stardag-modal-live
 
 Gating (see `stardag.testing.modal.live_modal_guard`):
 
-- `STARDAG_MODAL_LIVE_TESTS`: `auto` (default: run if authenticated, else
-  skip), `1` (require: fail instead of skip), `0` (always skip). The
+- `STARDAG_MODAL_LIVE_TESTS`: `auto` (default: run if one of the two
+  variables below is set and the credentials work, else skip — so a bare
+  `pytest` makes no Modal call at all), `1` (require: fail instead of skip,
+  with or without them), `0` (always skip). The
   `stardag-modal-live` tox env sets `1`, because invoking it _is_ the request
   to run the tier — `auto` would let a missing credential skip everything and
   still exit 0.
@@ -128,8 +130,9 @@ shared or production-adjacent workspace by accident.
 
 The ordinary test envs exclude the tier twice over — `-m "not modal_live"`
 plus `STARDAG_MODAL_LIVE_TESTS=0`. Both are needed: marker deselection happens
-_after_ module import, so without the environment variable the guard still
-makes a Modal API call per module before deciding to skip.
+_after_ module import, so without the environment variable a run with either
+variable above set still makes a Modal API call per module before deciding
+to skip.
 
 ##### In CI
 
