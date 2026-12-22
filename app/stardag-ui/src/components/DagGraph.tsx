@@ -386,7 +386,7 @@ export function DagGraph({
         }}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
-        colorMode={colorMode}
+        forceColorMode={colorMode}
         fitView
         fitViewOptions={{ padding: 0.2 }}
         minZoom={0.3}
