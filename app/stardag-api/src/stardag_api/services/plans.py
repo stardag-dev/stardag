@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, NoReturn
 from uuid import UUID
 
-from sqlalchemy import Boolean, String, Uuid, func, select, text, update
+from sqlalchemy import String, Uuid, func, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,7 +32,6 @@ from stardag_api.services.errors import Conflict, RecordedConflict
 from stardag_api.services.event_log import EventClock
 from stardag_api.services.registration import PlanState, get_plan, lock_build
 from stardag_api.services.registration_chunk import admit_members, differing_fields
-from stardag_api.services.shadowing import shadowed
 from stardag_api.services.tx import retry_on_deadlock, transaction
 
 
@@ -165,11 +164,9 @@ async def _verify_registration(session: AsyncSession, plan: Plan) -> None:
                 " FROM plan_member m"
                 " JOIN task_instance_dependency e"
                 "   ON e.downstream_instance_id = m.instance_id"
-                " JOIN task_instance ui ON ui.id = e.upstream_instance_id"
                 " WHERE m.plan_id = :plan AND NOT EXISTS ("
                 "   SELECT 1 FROM plan_member u WHERE u.plan_id = :plan"
                 "   AND u.instance_id = e.upstream_instance_id)"
-                f" AND NOT {shadowed('ui')}"
                 " ORDER BY 1, 2 LIMIT 20"
             ),
             {"plan": plan.id},
@@ -188,22 +185,16 @@ async def _verify_registration(session: AsyncSession, plan: Plan) -> None:
 # closure
 # ---------------------------------------------------------------------------
 
-#: Instances reachable over edges from the plan's members that are not
-#: members. A shadowed instance (``shadowing.py``) is neither reported nor
-#: walked past: its member stands for it, and the member's own edges are
-#: the task's structure in this plan.
 _REACHABLE_NON_MEMBERS = text(
-    f"""
+    """
     WITH RECURSIVE reach(instance_id) AS (
         SELECT m.instance_id FROM plan_member m WHERE m.plan_id = :plan
         UNION
         SELECT e.upstream_instance_id
         FROM task_instance_dependency e
         JOIN reach r ON e.downstream_instance_id = r.instance_id
-        JOIN task_instance ui ON ui.id = e.upstream_instance_id
-        WHERE NOT {shadowed("ui")}
     )
-    SELECT t.task_id, i.task_pk, i.id AS instance_id, i.body, i.is_reference
+    SELECT t.task_id, i.task_pk, i.id AS instance_id, i.body
     FROM reach r
     JOIN task_instance i ON i.id = r.instance_id
     JOIN task t ON t.id = i.task_pk
@@ -213,9 +204,7 @@ _REACHABLE_NON_MEMBERS = text(
     )
     ORDER BY t.task_id, i.instance_hash
     """
-).columns(
-    task_id=String, task_pk=Uuid, instance_id=Uuid, body=JSONB, is_reference=Boolean
-)
+).columns(task_id=String, task_pk=Uuid, instance_id=Uuid, body=JSONB)
 
 
 @retry_on_deadlock
@@ -271,12 +260,6 @@ async def close_plan(
     conflicts: list[ClosureConflict] = []
     admit: list[tuple[str, UUID, UUID, Mapping[str, Any]]] = []
     for task_pk, rows in by_task.items():
-        # A reference never displaces nor is displaced: among the instances
-        # reached for one task, a real one is admitted before a reference,
-        # and only two real ones conflict (``shadowing.py``).
-        rows = [r for r in rows if not r.is_reference] + [
-            r for r in rows if r.is_reference
-        ]
         first = rows[0]
         if task_pk in held:
             member_instance, member_body = held[task_pk]
@@ -289,10 +272,8 @@ async def close_plan(
                         fields=differing_fields(member_body, row.body),
                     )
                 )
-        elif any(not r.is_reference for r in rows[1:]):
+        elif len(rows) > 1:
             for row in rows[1:]:
-                if row.is_reference:
-                    continue
                 conflicts.append(
                     ClosureConflict(
                         task_id=row.task_id,

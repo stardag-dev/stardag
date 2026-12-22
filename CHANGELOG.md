@@ -44,13 +44,6 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
     created with the new `allow_reference_completion: true` opts out, and
     its references' observations apply like any other. The flag is stored
     on the build and served on build reads;
-  - beside a member of the same task it never conflicts: when a plan holds
-    a task and a yield or later chunk brings a reference to it (or holds a
-    reference and gets the real task), the other instance is accepted with
-    its edges and the member is unchanged, where two real instances are
-    still 409 `instance_conflict`. Gating follows the task, so an edge to
-    either instance gates the same, and skip-blocked, exclusion and the
-    plan graph treat the edge as one to the member;
   - it is never scheduled: the frontier never lists it as a discovery job
     or runnable, lists it under the new `blocked` key with
     `reason: reference_incomplete` while its task is not COMPLETED (after
