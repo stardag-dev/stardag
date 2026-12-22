@@ -22,6 +22,7 @@ from stardag import LocalFileTarget
 from stardag.config import clear_config_cache, config_provider, load_config
 from stardag.registry import NoOpRegistry, registry_provider
 from stardag.target.serialize import FileSerializable
+from stardag.testing import InMemoryRegistry, hermetic_stardag_config
 
 
 class _HermeticIntTask(sd.Task[int]):
@@ -186,3 +187,33 @@ def test_guard_bites(developer_machine, http_requests):
         _build_one()
     assert http_requests, "the developer config should have produced a request"
     assert all(url.startswith(_UNROUTABLE_REGISTRY) for url in http_requests)
+
+
+# --- The helper itself -------------------------------------------------------
+
+
+def test_helper_restores_an_enclosing_registry_override(tmp_path: Path):
+    """Nested inside an outer registry override, the helper is offline inside
+    and hands the outer registry back on exit."""
+    outer = InMemoryRegistry()
+    with registry_provider.override(outer):
+        with hermetic_stardag_config(tmp_path):
+            assert isinstance(registry_provider.get(), NoOpRegistry)
+        assert registry_provider.get() is outer
+
+
+def test_helper_keeps_the_modal_config_reachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """``HOME`` moves, but an explicitly enabled live Modal test (and its
+    subprocesses) still find the selected Modal profile."""
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    (real_home / ".modal.toml").write_text("")
+    monkeypatch.setenv("HOME", str(real_home))
+    monkeypatch.delenv("MODAL_CONFIG_PATH", raising=False)
+
+    with hermetic_stardag_config(tmp_path / "hermetic"):
+        assert Path.home() != real_home
+        assert os.environ["MODAL_CONFIG_PATH"] == str(real_home / ".modal.toml")
+    assert "MODAL_CONFIG_PATH" not in os.environ
