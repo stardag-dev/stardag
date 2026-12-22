@@ -142,6 +142,8 @@ class InstanceView:
     body: dict[str, Any]
     expanded_at: datetime | None
     created_at: datetime
+    #: A completed task reference (stated by another class, by id).
+    is_reference: bool = False
 
 
 @dataclass(frozen=True)
@@ -167,6 +169,9 @@ class TaskView:
     #: description, mutable and outside every hash.
     tags: list[str] = field(default_factory=list)
     description: str | None = None
+    #: The identity columns were set by a completed task reference: no
+    #: real registration of the task has been seen yet.
+    identity_provisional: bool = False
     instances: list[InstanceView] = field(default_factory=list)
 
     @classmethod
@@ -193,6 +198,7 @@ class TaskView:
             execution_id=task.execution_id,
             tags=list(task.tags or []),
             description=task.description,
+            identity_provisional=task.identity_provisional,
             instances=instances or [],
         )
 
@@ -235,6 +241,7 @@ async def get_task(
                 body=i.body,
                 expanded_at=i.expanded_at,
                 created_at=i.created_at,
+                is_reference=i.is_reference,
             )
             for i in instances
         ],
@@ -398,6 +405,7 @@ class InstanceDetailView:
     body: dict[str, Any]
     created_at: datetime
     expanded_at: datetime | None
+    is_reference: bool = False
 
 
 async def get_instance(
@@ -437,6 +445,7 @@ async def get_instance(
         body=instance.body,
         created_at=instance.created_at,
         expanded_at=instance.expanded_at,
+        is_reference=instance.is_reference,
     )
 
 

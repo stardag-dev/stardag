@@ -165,6 +165,7 @@ async def register_items(
     to ``/members`` only).
     """
     _check_clock_skew(items, now)
+    _check_references(items)
     chunk = _Chunk(
         plan=plan,
         items=_sorted_items(items),
@@ -214,15 +215,41 @@ def _check_clock_skew(items: Iterable[RegistrationItem], now: datetime) -> None:
             )
 
 
+def _check_references(items: Iterable[RegistrationItem]) -> None:
+    """A completed task reference states a done task and nothing about its
+    structure: ``observed_complete`` and no upstreams, or 400."""
+    for it in items:
+        if it.is_reference and (
+            not it.observed_complete or it.declared_upstreams != []
+        ):
+            raise BadRequest(
+                "reference_item_invalid",
+                "a completed task reference must be observed complete and"
+                " declare no upstreams (declared_upstreams = [])",
+                task_id=it.task_id,
+                instance_hash=it.instance_hash,
+            )
+
+
 async def _insert_tasks(
     session: AsyncSession, environment_id: UUID, chunk: _Chunk
 ) -> None:
     """``task`` insert-if-absent by ``task_id``; an existing row must agree
-    on every identity-level column."""
+    on every identity-level column.
+
+    A completed task reference (``is_reference``) never takes part in that
+    comparison. Per task, the chunk's identity is its real items' (which
+    must agree with each other), or, with references only, the first
+    reference's, and a row created from it is ``identity_provisional``. A
+    real item that meets a provisional row overwrites the identity and
+    clears the flag (:func:`_settle_provisional`).
+    """
     firsts: dict[str, RegistrationItem] = {}
     for it in chunk.items:
-        seen = firsts.setdefault(it.task_id, it)
-        if _identity(seen) != _identity(it):
+        seen = firsts.get(it.task_id)
+        if seen is None or (seen.is_reference and not it.is_reference):
+            firsts[it.task_id] = it
+        elif not it.is_reference and _identity(seen) != _identity(it):
             raise _identity_conflict(it.task_id, _identity(seen), _identity(it))
     now = chunk.clock.now
     created = (
@@ -238,6 +265,7 @@ async def _insert_tasks(
                         "task_name": it.task_name,
                         "version": it.version,
                         "output_uri": it.output_uri,
+                        "identity_provisional": it.is_reference,
                         "status": TaskStatus.PENDING,
                         "status_at": now,
                         "created_at": now,
@@ -259,14 +287,64 @@ async def _insert_tasks(
             Task.task_name,
             Task.version,
             Task.output_uri,
-        ).where(Task.environment_id == environment_id, Task.task_id.in_(firsts))
+            Task.identity_provisional,
+        )
+        .where(Task.environment_id == environment_id, Task.task_id.in_(firsts))
+        .order_by(Task.task_id)
     )
-    for task_id, pk, status, namespace, name, version, output_uri in rows:
-        recorded = (namespace, name, version, output_uri)
-        if recorded != _identity(firsts[task_id]):
-            raise _identity_conflict(task_id, recorded, _identity(firsts[task_id]))
+    for task_id, pk, status, namespace, name, version, output_uri, prov in rows:
         chunk.task_pk[task_id] = pk
         chunk.task_status[task_id] = status
+        item = firsts[task_id]
+        if item.is_reference or task_id in chunk.tasks_created:
+            continue
+        recorded = (namespace, name, version, output_uri)
+        if prov:
+            recorded = await _settle_provisional(session, pk, item)
+        if recorded != _identity(item):
+            raise _identity_conflict(task_id, recorded, _identity(item))
+
+
+async def _settle_provisional(
+    session: AsyncSession, task_pk: UUID, item: RegistrationItem
+) -> tuple[str, str, str | None, str | None]:
+    """A real item met a row a reference created: write the item's identity
+    and clear ``identity_provisional``. Returns the identity on record after.
+
+    Guarded on the flag, so of two real chunks racing over one provisional
+    row exactly one writes: the other's ``UPDATE`` waits on the row lock,
+    re-evaluates the guard against the committed row, matches nothing, and
+    the identity it then reads is compared as for any recorded row (409
+    ``task_identity_conflict`` if the winner was another class). The
+    ``UPDATE`` takes ``FOR NO KEY UPDATE`` on the task row (no key column
+    changes), which an insert's ``FOR KEY SHARE`` does not wait for; the
+    chunk takes these in ``task_id`` order.
+    """
+    written = (
+        await session.execute(
+            update(Task)
+            .where(Task.id == task_pk, Task.identity_provisional)
+            .values(
+                task_namespace=item.task_namespace,
+                task_name=item.task_name,
+                version=item.version,
+                output_uri=item.output_uri,
+                identity_provisional=False,
+            )
+            .returning(Task.id)
+            .execution_options(synchronize_session=False)
+        )
+    ).one_or_none()
+    if written is not None:
+        return _identity(item)
+    row = (
+        await session.execute(
+            select(
+                Task.task_namespace, Task.task_name, Task.version, Task.output_uri
+            ).where(Task.id == task_pk)
+        )
+    ).one()
+    return (row[0], row[1], row[2], row[3])
 
 
 def _identity(it: RegistrationItem) -> tuple[str, str, str | None, str | None]:
@@ -292,7 +370,10 @@ async def _insert_instances(
     session: AsyncSession, environment_id: UUID, chunk: _Chunk
 ) -> None:
     """``task_instance`` insert-if-absent by ``(scope, instance_hash)``; an
-    existing row must hold the same body (``instance_body_conflict``)."""
+    existing row must hold the same body and the same ``is_reference``
+    (``instance_body_conflict``). A reference instance lands expanded with
+    no edges (``_check_references`` holds it to ``declared_upstreams =
+    []``)."""
     plan, now = chunk.plan, chunk.clock.now
     created = (
         await session.scalars(
@@ -307,8 +388,9 @@ async def _insert_instances(
                         "instance_hash": it.instance_hash,
                         "task_pk": chunk.task_pk[it.task_id],
                         "body": it.body,
+                        "is_reference": it.is_reference,
                         # A new instance lands expanded with its edges, in
-                        # this same transaction.
+                        # this same transaction (a reference: with none).
                         "expanded_at": (
                             now if it.declared_upstreams is not None else None
                         ),
@@ -331,15 +413,20 @@ async def _insert_instances(
             TaskInstance.task_pk,
             TaskInstance.body,
             TaskInstance.expanded_at,
+            TaskInstance.is_reference,
         ).where(
             TaskInstance.deployment_id == plan.deployment_id,
             TaskInstance.settings_hash == plan.settings_hash,
             TaskInstance.instance_hash.in_(by_hash),
         )
     )
-    for instance_hash, instance_id, task_pk, body, expanded_at in rows:
+    for instance_hash, instance_id, task_pk, body, expanded_at, is_ref in rows:
         it = by_hash[instance_hash]
-        if task_pk != chunk.task_pk[it.task_id] or body != it.body:
+        if (
+            task_pk != chunk.task_pk[it.task_id]
+            or body != it.body
+            or is_ref != it.is_reference
+        ):
             raise Conflict(
                 "instance_body_conflict",
                 "an instance with this hash is recorded with a different body",

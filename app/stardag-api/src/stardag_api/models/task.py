@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKeyConstraint,
@@ -21,6 +22,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -141,6 +143,14 @@ class Task(EnvironmentScopedMixin, Base):
     task_name: Mapped[str] = mapped_column(String(255), nullable=False)
     version: Mapped[str | None] = mapped_column(String(64))
     output_uri: Mapped[str | None] = mapped_column(String(2048))
+    # The four identity columns above were set by a completed task reference
+    # (an instance with ``is_reference``), not by the task's own class: the
+    # id had no registered task yet. A reference never conflicts on identity,
+    # and the first registration of a real (non-reference) item overwrites
+    # the four columns and clears this flag.
+    identity_provisional: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     status: Mapped[TaskStatus] = mapped_column(
         pg_enum(TaskStatus, "task_status"),

@@ -24,6 +24,39 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   network configuration** instead of looking up a private subnet, so it
   follows the API wherever it runs.
 
+### Server
+
+- **New: completed task references** (STA-191). A registration item may
+  carry `is_reference: true`: an already built task referenced by its
+  `task_id` from a class other than its own (the original class may be
+  gone, or the asset was not built by Stardag). It registers as an instance
+  of the referenced completion, so downstream task ids are unchanged, and:
+
+  - it must be observed complete with `declared_upstreams: []` (400
+    `reference_item_invalid`), and lands expanded with no edges;
+  - it never takes part in the task identity comparison, so it never gets
+    `409 task_identity_conflict`. A task row it creates (an id with no
+    registered task) is `identity_provisional` with the reference's
+    identity, until the first real registration overwrites it;
+  - it is never scheduled: the frontier never lists it as a discovery job
+    or runnable, lists it under the new `blocked` key with
+    `reason: reference_incomplete` while its task is not COMPLETED (after
+    an invalidation, say), and a claiming start on it is 409
+    `reference_not_runnable`.
+
+  Reads add `is_reference` on instances (task, instance and plan-graph
+  reads) and `identity_provisional` on tasks; all additions are additive.
+  An older registry refuses an item carrying the field (422), and builds
+  without references send nothing new. Migration: two boolean columns,
+  `NOT NULL` with default false, `task_instance.is_reference` and
+  `task.identity_provisional` (catalog-only).
+
+### UI
+
+- A `reference` badge on plan members and on instance details for a
+  completed task reference, and a "registered by reference" note on a task
+  whose identity is still provisional.
+
 ## [0.31.0] — 2026-11-28
 
 SDK `0.31.0` and server `server-v0.10.0`: large DAGs, discovered faster and

@@ -32,6 +32,14 @@ class RegistrationItem(BaseModel):
     because the target already existed. ``observed_complete`` and
     ``observed_at`` are what the driver saw when it checked the target, on
     its own clock.
+
+    ``is_reference`` marks a **completed task reference**: an instance of
+    the completion ``task_id`` stated by another class, by id only (the
+    task's own class may be gone, or the asset was not built by Stardag).
+    Its namespace, name, version and output URI are the reference class's
+    and never conflict with the task's own; it must be observed complete
+    and declare no upstreams (400 ``reference_item_invalid``), and the
+    registry never schedules it.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -46,6 +54,7 @@ class RegistrationItem(BaseModel):
     declared_upstreams: list[str] | None = None
     observed_complete: bool = False
     observed_at: datetime
+    is_reference: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -355,6 +364,14 @@ class FrontierItemResponse(FrontierMemberResponse):
     restart_expected_by: datetime | None = None
 
 
+class FrontierBlockedResponse(FrontierMemberResponse):
+    """A member that will not be handed out as it stands, and why:
+    ``reference_incomplete`` for a completed task reference whose task is
+    not COMPLETED (the registry never runs a reference)."""
+
+    reason: str
+
+
 class ClosureConflictResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -389,6 +406,8 @@ class FrontierResponse(BaseModel):
     runnable: list[FrontierItemResponse]
     discovery_jobs: list[FrontierMemberResponse]
     running: list[FrontierItemResponse]
+    #: Diagnostic, additive: see :class:`FrontierBlockedResponse`.
+    blocked: list[FrontierBlockedResponse] = Field(default_factory=list)
     closure: ClosureResponse | None
 
 

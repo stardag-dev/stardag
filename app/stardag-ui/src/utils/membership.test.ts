@@ -30,7 +30,11 @@ describe("membershipFacts", () => {
   it("explains each admission path", () => {
     for (const path of ["static", "dynamic", "closure"] as const) {
       const [fact] = membershipFacts(member({ admitted_by: path }));
-      expect(fact).toEqual({ key: path, label: path, help: MEMBERSHIP_HELP[path] });
+      expect(fact).toEqual({
+        key: path,
+        label: path,
+        help: MEMBERSHIP_HELP[path],
+      });
     }
   });
 
@@ -52,6 +56,14 @@ describe("membershipFacts", () => {
     expect(facts[1].help).toBe(
       `${MEMBERSHIP_HELP.excluded} Reason: an upstream was excluded.`,
     );
+  });
+
+  it("marks a completed task reference", () => {
+    expect(membershipFacts(member({ is_reference: true })).map((f) => f.key)).toEqual([
+      "static",
+      "reference",
+    ]);
+    expect(membershipFacts(member({})).map((f) => f.key)).toEqual(["static"]);
   });
 
   it("carries every value's sentence in the column header's help", () => {

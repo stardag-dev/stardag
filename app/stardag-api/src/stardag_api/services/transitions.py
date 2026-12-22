@@ -372,6 +372,22 @@ class _Step(ReportSteps):
             raise Conflict(
                 "member_excluded", "the member is excluded", task_id=t.task_id
             )
+        if await self.session.scalar(
+            select(TaskInstance.is_reference).where(
+                TaskInstance.id == member.instance_id
+            )
+        ):
+            # A completed task reference states a completion; it never
+            # produces one, whatever the task's status (design.md, "The
+            # runnable rule").
+            raise Conflict(
+                "reference_not_runnable",
+                "the member is a completed task reference, which the registry"
+                " never runs; the referenced task must be completed by a build"
+                " of its own",
+                task_id=t.task_id,
+                instance_id=str(member.instance_id),
+            )
         await self._check_upstreams(member.instance_id)
         full = await full_limits(
             self.session,

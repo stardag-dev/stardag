@@ -1,0 +1,361 @@
+"""Completed task references (``api-pg`` tier).
+
+A completed task reference states an already built task by its id, from a
+class other than the task's own: the original class may be gone, or the
+asset was not built by Stardag. It registers as an instance of the
+referenced completion with ``is_reference``. Written from design.md,
+"Registration" and "The runnable rule":
+
+- the item must be observed complete and declare no upstreams (400
+  ``reference_item_invalid``);
+- it never takes part in the task identity comparison; a task row it
+  creates is ``identity_provisional`` until a real item overwrites it;
+- it lands expanded with no edges, is never a discovery job and never
+  runnable, is listed ``blocked`` (``reference_incomplete``) while its
+  task is not COMPLETED, and a claim on it is 409 ``reference_not_runnable``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+
+import pytest
+from sqlalchemy import text
+
+from stardag_api.schemas_v2 import RegistrationItem
+from stardag_api.services import plan_reads, reads, registration
+from stardag_api.services.errors import BadRequest, Conflict
+from stardag_api.services.event_log import EventClock
+from stardag_api.services.frontier import REFERENCE_INCOMPLETE
+from stardag_api.services.registration_chunk import (
+    _Chunk,
+    _insert_tasks,
+    _sorted_items,
+    register_items,
+)
+from tests.v2_support import ENV, Harness, item, observed, task_ids, utcnow
+
+
+@pytest.fixture
+def h(session_factory) -> Harness:
+    return Harness(session_factory)
+
+
+def reference(
+    target: RegistrationItem, cls: str = "Ref", *, output_uri: str | None = None
+) -> RegistrationItem:
+    """A completed task reference to ``target``'s completion, from class
+    ``cls``: the referenced id, the reference class's identity, its own
+    body (and so its own instance hash), no upstreams, observed complete."""
+    body = {"__namespace": "refs", "__name": cls, "task_id": target.task_id}
+    return RegistrationItem(
+        task_id=target.task_id,
+        task_namespace="refs",
+        task_name=cls,
+        version=None,
+        output_uri=output_uri,
+        instance_hash=hashlib.sha256(
+            json.dumps(body, sort_keys=True).encode()
+        ).hexdigest(),
+        body=body,
+        declared_upstreams=[],
+        observed_complete=True,
+        observed_at=utcnow(),
+        is_reference=True,
+    )
+
+
+def identity(row) -> tuple:
+    return (row["task_namespace"], row["task_name"], row["version"], row["output_uri"])
+
+
+def own_identity(it: RegistrationItem) -> tuple:
+    return (it.task_namespace, it.task_name, it.version, it.output_uri)
+
+
+async def referencing_build(h: Harness, ref: RegistrationItem, name: str = "Down"):
+    """A build whose root depends on ``ref``; returns (build, plan, down)."""
+    down = item(name, upstreams=[ref])
+    build, plan = await h.planned([down], [ref, down])
+    return build, plan, down
+
+
+# --------------------------------------------------------------------------
+# Validation
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"observed_complete": False},
+        {"declared_upstreams": None},
+        {"declared_upstreams": ["0" * 64]},
+    ],
+    ids=["not-observed-complete", "unexpanded", "with-upstreams"],
+)
+async def test_reference_item_must_be_complete_and_edgeless(h: Harness, update):
+    """A reference states a done task and nothing about its structure."""
+    ref = reference(item("X")).model_copy(update=update)
+    _, plan = await h.planned([item("R")])
+    with pytest.raises(BadRequest) as exc:
+        await h.register(plan.id, [ref])
+    assert exc.value.code == "reference_item_invalid"
+    assert await h.task_count(ref) == 0
+
+
+# --------------------------------------------------------------------------
+# Task identity: provisional, overwritten, never conflicting
+# --------------------------------------------------------------------------
+
+
+async def test_reference_before_real_is_provisional_then_overwritten(h: Harness):
+    """An id with no registered task: the reference creates the row with its
+    own identity, provisional, and COMPLETED (it was observed complete). A
+    later real registration overwrites the identity and clears the flag."""
+    x = item("X", output_uri="s3://bucket/x")
+    ref = reference(x)
+    build, plan, down = await referencing_build(h, ref)
+
+    task = await h.task(x)
+    assert task["identity_provisional"] is True
+    assert identity(task) == own_identity(ref)
+    assert task["status"] == "completed"
+    instance = await h.instance(plan.deployment_id, ref)
+    assert instance is not None
+    assert instance["is_reference"] is True
+    assert instance["expanded_at"] is not None
+    assert await h.edges(plan.deployment_id) == {
+        (down.instance_hash, ref.instance_hash)
+    }
+
+    # The downstream runs against the referenced completion.
+    frontier = await h.frontier(build)
+    assert task_ids(frontier.runnable) == {down.task_id}
+    assert not frontier.blocked
+
+    _, other = await h.planned([x], [observed(x, True)])
+    task = await h.task(x)
+    assert task["identity_provisional"] is False
+    assert identity(task) == own_identity(x)
+    real = await h.instance(other.deployment_id, x)
+    assert real is not None and real["is_reference"] is False
+
+
+async def test_real_before_reference_keeps_the_real_identity(h: Harness):
+    """A reference to a registered task never conflicts with its identity,
+    and changes nothing about it."""
+    x = item("X")
+    await h.planned([x], [observed(x, True)])
+    await referencing_build(h, reference(x, output_uri="s3://elsewhere"))
+    task = await h.task(x)
+    assert task["identity_provisional"] is False
+    assert identity(task) == own_identity(x)
+
+
+async def test_references_of_different_classes_never_conflict(h: Harness):
+    """Two reference classes for one id: the first one's identity stays
+    provisional; the real registration replaces it."""
+    x = item("X")
+    first, second = reference(x, "RefA"), reference(x, "RefB")
+    await referencing_build(h, first, "DownA")
+    await referencing_build(h, second, "DownB")
+    task = await h.task(x)
+    assert task["identity_provisional"] is True
+    assert identity(task) == own_identity(first)
+
+    await h.planned([x], [observed(x, True)])
+    task = await h.task(x)
+    assert (task["identity_provisional"], identity(task)) == (False, own_identity(x))
+
+
+async def test_real_identity_conflicts_stay_after_the_overwrite(h: Harness):
+    """Once a real item has set the identity, another real class is 409
+    ``task_identity_conflict``, exactly as without references."""
+    x = item("X")
+    await referencing_build(h, reference(x))
+    await h.planned([x], [observed(x, True)])
+    moved = x.model_copy(update={"output_uri": "memory://elsewhere"})
+    with pytest.raises(Conflict) as exc:
+        await h.planned([moved], [observed(moved, True)])
+    assert exc.value.code == "task_identity_conflict"
+    assert identity(await h.task(x)) == own_identity(x)
+
+
+async def test_reference_and_real_in_one_chunk_identity(session_factory):
+    """In one chunk the real item defines the identity, wherever it comes in
+    the chunk's order, and references (of any class) are not compared with
+    it or with each other."""
+    x = item("X")
+    a, b = reference(x, "RefA"), reference(x, "RefB")
+    for chunk_items, expected, provisional in [
+        ([a, x, b], own_identity(x), False),
+        ([x, a, b], own_identity(x), False),
+        ([a, b, x], own_identity(x), False),
+        (_sorted_items([a, b]), None, True),
+    ]:
+        async with session_factory() as s:
+            chunk = _Chunk(
+                plan=None,  # type: ignore[arg-type]  # unused by _insert_tasks
+                items=chunk_items,
+                clock=EventClock(utcnow()),
+            )
+            await _insert_tasks(s, ENV, chunk)
+            row = (
+                (
+                    await s.execute(
+                        text("SELECT * FROM task WHERE task_id = :t"),
+                        {"t": x.task_id},
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            await s.rollback()
+        assert row["identity_provisional"] is provisional
+        first_ref = next(i for i in chunk_items if i.is_reference)
+        assert identity(row) == (expected or own_identity(first_ref))
+
+
+async def test_reference_and_real_in_one_plan_is_an_instance_conflict(h: Harness):
+    """A plan holds one instance per completion, so a reference and the
+    task itself in one plan are 409 ``instance_conflict`` — never a task
+    identity conflict."""
+    x = item("X")
+    ref = reference(x)
+    down = item("Down", upstreams=[ref, x])
+    _, plan = await h.planned([down])
+    with pytest.raises(Conflict) as exc:
+        await h.register(plan.id, [ref, x, down])
+    assert exc.value.code == "instance_conflict"
+
+
+async def test_racing_real_registrations_over_a_provisional_row(
+    h: Harness, session_factory
+):
+    """Two real chunks of different classes meet one provisional row: the
+    first to write wins, the other waits on the row lock, re-reads the
+    committed identity, and is 409 ``task_identity_conflict``."""
+    x = item("X")
+    await referencing_build(h, reference(x))
+    other = x.model_copy(update={"output_uri": "memory://elsewhere"})
+
+    _, plan_a = await h.planned([item("RA")])
+    _, plan_b = await h.planned([item("RB")])
+    async with session_factory() as s1:
+        plan = await registration.get_plan(s1, ENV, plan_a.id)
+        await register_items(
+            s1, ENV, plan, [observed(x, True)], as_roots=False, now=utcnow()
+        )
+        pending = asyncio.ensure_future(h.register(plan_b.id, [observed(other, True)]))
+        assert await h.blocked_or_done(pending)
+        await s1.commit()
+    with pytest.raises(Conflict) as exc:
+        await pending
+    assert exc.value.code == "task_identity_conflict"
+    task = await h.task(x)
+    assert (task["identity_provisional"], identity(task)) == (False, own_identity(x))
+
+
+async def test_reference_instance_cannot_turn_into_a_real_one(h: Harness):
+    """One ``(scope, instance_hash)`` is a reference or not, for good: the
+    same item re-sent without the flag is 409 ``instance_body_conflict``."""
+    ref = reference(item("X"))
+    _, plan, _ = await referencing_build(h, ref)
+    flipped = ref.model_copy(update={"is_reference": False})
+    with pytest.raises(Conflict) as exc:
+        await h.register(plan.id, [flipped])
+    assert exc.value.code == "instance_body_conflict"
+
+
+# --------------------------------------------------------------------------
+# Never scheduled
+# --------------------------------------------------------------------------
+
+
+async def test_invalidated_reference_is_blocked_never_run(h: Harness):
+    """Invalidating the real task does not make the reference member a
+    discovery job or runnable: it is listed ``blocked``
+    (``reference_incomplete``), its downstream waits, and a claim on it is
+    409 ``reference_not_runnable``. Once the task is completed again the
+    downstream is runnable."""
+    x = item("X")
+    ref = reference(x)
+    build, plan, down = await referencing_build(h, ref)
+
+    # Another build observes the target gone: X is PENDING again.
+    _, other = await h.planned([x], [observed(x, False)])
+    assert (await h.task(x))["status"] == "pending"
+
+    frontier = await h.frontier(build)
+    assert not frontier.discovery_jobs
+    assert not frontier.runnable
+    assert task_ids(frontier.blocked) == {x.task_id}
+    assert frontier.blocked[0].reason == REFERENCE_INCOMPLETE
+    assert frontier.blocked[0].instance_hash == ref.instance_hash
+    assert not frontier.plan_complete
+
+    with pytest.raises(Conflict) as exc:
+        await h.start(plan.id, ref)
+    assert exc.value.code == "reference_not_runnable"
+
+    # The task's own build runs it; the reference member is then done.
+    await h.run(other.id, x)
+    frontier = await h.frontier(build)
+    assert not frontier.blocked
+    assert task_ids(frontier.runnable) == {down.task_id}
+
+
+async def test_reference_member_on_a_live_claim_is_running(h: Harness):
+    """While another build holds a live claim on the referenced task, the
+    reference member reads as running (whoever holds it), not blocked."""
+    x = item("X")
+    ref = reference(x)
+    build, _, _ = await referencing_build(h, ref)
+    _, other = await h.planned([x], [observed(x, False)])
+    await h.start(other.id, x)
+    frontier = await h.frontier(build)
+    assert task_ids(frontier.running) == {x.task_id}
+    assert not frontier.blocked and not frontier.runnable
+
+
+# --------------------------------------------------------------------------
+# Reads
+# --------------------------------------------------------------------------
+
+
+async def test_reads_expose_the_flags(h: Harness, session_factory):
+    x = item("X")
+    ref = reference(x)
+    _, plan, down = await referencing_build(h, ref)
+    async with session_factory() as s:
+        task = await reads.get_task(s, ENV, x.task_id)
+        assert task.identity_provisional is True
+        assert [i.is_reference for i in task.instances] == [True]
+        instance = await reads.get_instance(s, ENV, task.instances[0].id)
+        assert instance.is_reference is True
+        graph = await plan_reads.plan_graph(s, ENV, plan.id)
+        flags = {m.task_id: m.is_reference for m in graph.members}
+        assert flags == {x.task_id: True, down.task_id: False}
+        assert (
+            await reads.get_task(s, ENV, down.task_id)
+        ).identity_provisional is False
+
+
+async def test_reference_route_shapes(client, h: Harness):
+    """The wire: ``is_reference`` is accepted on an item and served on task
+    and instance reads, ``identity_provisional`` on task reads, ``blocked``
+    on the frontier."""
+    x = item("X")
+    ref = reference(x)
+    build, _, _ = await referencing_build(h, ref)
+    response = await client.get(f"/api/v2/tasks/{x.task_id}")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["identity_provisional"] is True
+    assert body["instances"][0]["is_reference"] is True
+    response = await client.get(f"/api/v2/builds/{build}/frontier")
+    assert response.status_code == 200, response.text
+    assert response.json()["blocked"] == []
