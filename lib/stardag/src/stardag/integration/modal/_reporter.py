@@ -382,7 +382,9 @@ class _WorkerLifecycleReporter:
         children = flatten_task_struct(task_struct)
         # The drivers refuse these first; this covers any other caller.
         refuse_yielded_references(self.task, children)
-        walk = asyncio.run(walk_aio(children, registry=self.registry))
+        walk = asyncio.run(
+            walk_aio(children, registry=self.registry, yielded_by=self.task)
+        )
         self._warn_uncovered(walk.incomplete)
         send_yield(
             self.registry,

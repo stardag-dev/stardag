@@ -361,6 +361,7 @@ class _ResidentEngine:
             prior=self.walk,
             root_path=parent_path,
             registry=self.session.registry,
+            yielded_by=parent,
         )
         known = {t.id for t in self.walk.order}
         _merge(self.walk, walk)

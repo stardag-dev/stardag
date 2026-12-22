@@ -473,10 +473,11 @@ def _drive_sync_generator(
     ``result`` is already a ``TaskStruct`` (unusual but possible when a
     user's ``run()`` returns deps directly) it is returned as-is.
 
-    A yield holding a completed task reference (in what was yielded or its
-    static closure) raises :class:`~stardag.exceptions.ReferenceYieldedError`
-    before any completeness check: references are static only, so the
-    error fails ``task``.
+    A yielded completed task reference raises
+    :class:`~stardag.exceptions.ReferenceYieldedError` before any
+    completeness check: references are static only, so the error fails
+    ``task``. One deeper in a yielded task's closure is refused by the
+    yield's discovery walk (the reporter's).
     """
     if result is None:
         return None

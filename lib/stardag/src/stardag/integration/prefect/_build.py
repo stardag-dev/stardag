@@ -239,7 +239,7 @@ class _PrefectTaskRunWrapper:
         raised). Reports nothing when ``run`` already reported it."""
         execution_id = self.execution_ids.pop(task.id, None)
         await self._stop_renewal(task)
-        await self.session.fail(task, execution_id, f"{type(error).__name__}: {error}")
+        await self.session.fail(task, execution_id, str(error))
 
     async def suspended(self, task: BaseTask, deps: list[BaseTask]) -> None:
         """Register the dynamic deps a task yielded; its execution ends
@@ -252,6 +252,7 @@ class _PrefectTaskRunWrapper:
             deps,
             registry=self.session.registry,
             max_concurrent_discover=DEFAULT_MAX_CONCURRENT_DISCOVER,
+            yielded_by=task,
         )
         # ``walk.roots``: the yielded tasks with any reference hydrated.
         await self.session.send_yield(

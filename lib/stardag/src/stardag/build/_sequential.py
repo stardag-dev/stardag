@@ -295,6 +295,7 @@ class _SequentialEngine:
             prior=self.walk,
             root_path=parent_path,
             registry=self.session.registry,
+            yielded_by=parent,
         )
         self._add(walk)
         return (

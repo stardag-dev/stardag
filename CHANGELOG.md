@@ -52,9 +52,12 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
 - **References are static only.** Declare one in a `requires()` or pass
   it as a build root. A `run()` that yields a reference, directly or in the
   static closure of what it yields, fails that task with
-  `sd.ReferenceYieldedError` (also a `TypeError`) in every driver
-  (resident, sequential, Prefect, Modal workers), before any completeness
-  check of the yield. External tasks stay yieldable.
+  `sd.ReferenceYieldedError` (also a `TypeError`). Every driver (resident,
+  sequential, process pool, Prefect, Modal workers) refuses a yielded
+  reference before any completeness check of the yield, and the yield's
+  discovery walk refuses one it reaches deeper (a `Task.ref` included). A
+  reference under a complete yielded task is never expanded, so never
+  reached. External tasks stay yieldable.
 - `build_trigger` checks its reference roots on an event loop of its own,
   so an async-only reference root works from a caller with a loop running.
 - The Modal async-generator driver and the Prefect build check yielded and

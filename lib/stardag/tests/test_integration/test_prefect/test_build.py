@@ -377,9 +377,11 @@ async def test_a_dynamic_task_failing_at_its_yield_fails_the_build(
     )
     registry = InMemoryRegistry()
 
+    yielder = _YieldsIt(dep=dep)
+
     @flow  # type: ignore
     async def build_it():
-        await build_aio(_YieldsIt(dep=dep), registry=registry)  # type: ignore
+        await build_aio(yielder, registry=registry)  # type: ignore
 
     expected = (
         sd.ReferenceYieldedError
@@ -390,4 +392,11 @@ async def test_a_dynamic_task_failing_at_its_yield_fails_the_build(
         await build_it()
     (build,) = registry.builds.values()
     assert build.status == "failed"
+    # The yielding member's own execution was reported failed, not only
+    # the build.
+    (execution,) = [
+        e for e in registry.executions.values() if e.task_id == str(yielder.id)
+    ]
+    assert execution.outcome == "failed"
+    assert registry.tasks[str(yielder.id)].status == "failed"
     ROWS.clear()

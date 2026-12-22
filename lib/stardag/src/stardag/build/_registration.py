@@ -52,6 +52,7 @@ from stardag.exceptions import (
     ExternalTaskIncompleteError,
     ReferenceBlockedError,
     ReferenceIncompleteError,
+    ReferenceYieldedError,
     StardagError,
 )
 from stardag.registry import PlanInfo, RegistrationItem, RegistryABC
@@ -351,6 +352,7 @@ async def walk_aio(
     check_stability: bool = True,
     registry: RegistryABC | None = None,
     report_incomplete_leaves: bool = False,
+    yielded_by: BaseTask | None = None,
 ) -> Walk:
     """Walk ``roots``' DAG under the current scope; see the module docstring.
 
@@ -372,6 +374,11 @@ async def walk_aio(
         report_incomplete_leaves: Record an incomplete completed task
             reference or a missing external task as not complete instead of
             raising (a dry run that shows the plan); never for a build.
+        yielded_by: The task whose yield this walk discovers. A completed
+            task reference the walk reaches then raises
+            :class:`~stardag.exceptions.ReferenceYieldedError`: references
+            are static only. The walk stops at complete tasks, so a
+            reference under a complete yielded task is never reached.
         registry: Where a ``TaskRef`` among the roots, or returned by a
             ``requires()``, is hydrated from. Default: the configured
             registry. The walk's ``roots`` are the hydrated tasks: a caller
@@ -384,6 +391,8 @@ async def walk_aio(
         ReferenceIncompleteError: A completed task reference the walk
             reached is not complete (all of them are named). Nothing has
             been registered or run.
+        ReferenceYieldedError: With ``yielded_by``, the walk reached a
+            completed task reference.
 
     A completion check that raises (the target backend is unreachable)
     propagates as itself: an outage, not a verdict on the task.
@@ -404,6 +413,10 @@ async def walk_aio(
     incomplete_references: list[BaseTask] = []
 
     async def visit(task: BaseTask, parent_path: str | None) -> None:
+        if yielded_by is not None and is_reference(task):
+            raise ReferenceYieldedError(
+                type(yielded_by).__name__, type(task).__name__, str(task.id)
+            )
         path = extend_path(parent_path, task)
         async with lock:
             first = walk.seen.observe(task, path)

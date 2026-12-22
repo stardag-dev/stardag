@@ -82,38 +82,23 @@ def is_reference(task: Any) -> bool:
 
 
 def refuse_yielded_references(yielder: BaseTask, yielded: Iterable[Any]) -> None:
-    """Raise :class:`~stardag.exceptions.ReferenceYieldedError` if what
-    ``yielder`` yielded holds a completed task reference, directly or in its
-    static closure (``requires()``, recursively).
+    """Raise :class:`~stardag.exceptions.ReferenceYieldedError` if ``yielder``
+    yielded a completed task reference.
 
-    References are static only. Every driver of a yield calls this before
-    anything else, a completion fast path included, so the error fails the
-    yielding task. Purely structural: nothing is checked for completion. A
-    ``requires()`` that raises is not followed (the walk reports it), and a
-    ``Task.ref`` is not expanded (it never hydrates to a reference, and its
-    closure was declared by a registered task).
+    References are static only. Every driver of a yield calls this on the
+    yielded batch before anything else, a completion fast path included, so
+    the error fails the yielding task. Only the batch itself is checked: a
+    reference deeper in the closure of an incomplete yielded task is refused
+    by the yield's discovery walk (``walk_aio(..., yielded_by=...)``), and
+    one under a complete yielded task is never expanded nor registered.
     """
-    from stardag._core.base_task import flatten_task_struct
-    from stardag._core.task_ref import TaskRef
     from stardag.exceptions import ReferenceYieldedError
 
-    pending = list(yielded)
-    visited: set[int] = set()
-    while pending:
-        task = pending.pop()
-        if not isinstance(task, BaseTask) or id(task) in visited:
-            continue
-        visited.add(id(task))
+    for task in yielded:
         if is_reference(task):
             raise ReferenceYieldedError(
                 type(yielder).__name__, type(task).__name__, str(task.id)
             )
-        if isinstance(task, TaskRef):
-            continue
-        try:
-            pending.extend(flatten_task_struct(task.requires()))
-        except Exception:
-            continue
 
 
 class CompletedTaskReferenceABC(BaseTask, abc.ABC):

@@ -26,6 +26,7 @@ from typing import (
 )
 from uuid import UUID
 
+from stardag._core.completed_reference import refuse_yielded_references
 from stardag import (
     BaseTask,
     TaskStruct,
@@ -170,6 +171,8 @@ def _run_task_in_process(task: BaseTask) -> TaskStruct | None:
             while True:
                 yielded = next(gen)  # type: ignore[arg-type]
                 deps = flatten_task_struct(yielded)
+                # References are static only: refused before the fast path.
+                refuse_yielded_references(task, deps)
 
                 # Check if ALL yielded deps are complete
                 # TODO: For many deps with remote targets, check completion concurrently

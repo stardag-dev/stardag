@@ -88,15 +88,24 @@ KINDS = ["direct", "in-closure"]
 
 
 class TestRefuseYieldedReferences:
-    def test_direct_and_in_closure(self):
+    def test_checks_the_yielded_batch_only(self):
+        """The closure below a yielded task is the discovery walk's job."""
         from stardag._core.completed_reference import refuse_yielded_references
 
         parent = Produced(value=0)
-        for kind in KINDS:
-            with pytest.raises(sd.ReferenceYieldedError, match="statically"):
-                refuse_yielded_references(parent, [_yielded(kind)])
-        refuse_yielded_references(parent, [AddOne(upstream=Produced(value=1))])
+        with pytest.raises(sd.ReferenceYieldedError, match="statically"):
+            refuse_yielded_references(parent, [_yielded("direct")])
+        refuse_yielded_references(parent, [_yielded("in-closure")])
         refuse_yielded_references(parent, [AsyncOnlyAsset(key="x")])
+
+    def test_a_yield_walk_refuses_a_reference_it_reaches(self):
+        from stardag.build._registration import walk_aio
+
+        parent = Produced(value=0)
+        with pytest.raises(sd.ReferenceYieldedError):
+            asyncio.run(walk_aio([_yielded("in-closure")], yielded_by=parent))
+        # Not a yield: a static closure may hold references.
+        asyncio.run(walk_aio([_yielded("in-closure")]))
 
     def test_is_a_type_error_and_pickles(self):
         import pickle
@@ -131,20 +140,18 @@ class TestModalDrivers:
 
         monkeypatch.setattr(_runner, "_checkpoint_at_yield", lambda: None)
 
-    @pytest.mark.parametrize("kind", KINDS)
-    def test_sync_driver_refuses_a_yielded_reference(self, kind: str):
+    def test_sync_driver_refuses_a_yielded_reference(self):
         from stardag.integration.modal._runner import _drive_sync_generator
 
-        task = YieldsIt(dep=_yielded(kind))
+        task = YieldsIt(dep=_yielded("direct"))
         with pytest.raises(sd.ReferenceYieldedError):
             _drive_sync_generator(task.run(), task)
         assert "resumed" not in RAN
 
-    @pytest.mark.parametrize("kind", KINDS)
-    def test_async_driver_refuses_a_yielded_reference(self, kind: str):
+    def test_async_driver_refuses_a_yielded_reference(self):
         from stardag.integration.modal._runner import _drive_async_generator
 
-        task = YieldsItAsync(dep=_yielded(kind))
+        task = YieldsItAsync(dep=_yielded("direct"))
         with pytest.raises(sd.ReferenceYieldedError):
             asyncio.run(_drive_async_generator(task))
         assert "resumed" not in RAN
@@ -189,3 +196,89 @@ def test_task_get_lists_the_newest_real_instance_past_a_page_of_references(
     assert info.instances[0].is_reference is False
     assert info.body is not None and info.body["__name"] == "Produced"
     assert len(info.own_instances) == 1
+
+
+class Node(sd.Task[int]):
+    """Two upstreams per level, the second leading to a reference at depth
+    0 on the ``last`` branch only: the last branch a walk reaches. Every
+    ``requires()`` builds new objects, as real code does."""
+
+    depth: int
+    last: bool = True
+
+    def requires(self):
+        if self.depth == 0:
+            if self.last:
+                ROWS["leaf"] = 1
+                return Row(task_id=uuid4(), key="leaf")
+            return None
+        return [
+            Node(depth=self.depth - 1, last=False),
+            Node(depth=self.depth - 1, last=self.last),
+        ]
+
+    def run(self):
+        self._save(0)
+
+
+@pytest.mark.parametrize("engine_name", ["build", "build_sequential"])
+def test_a_reference_on_the_last_reached_branch_is_refused(
+    engine_name: str, default_in_memory_fs_target: Target
+):
+    root = YieldsIt(dep=Node(depth=10))
+    with pytest.raises(sd.ReferenceYieldedError):
+        getattr(sd, engine_name)(root, registry=InMemoryRegistry())
+    assert "resumed" not in RAN
+
+
+def test_a_task_ref_whose_task_requires_a_reference_is_refused(
+    default_in_memory_fs_target: Target,
+):
+    """A ``Task.ref`` hydrates in the yield's walk; a reference its task
+    requires statically is then reached, and refused."""
+    registry = InMemoryRegistry()
+    ROWS["k"] = 1
+    registered = AddOne(upstream=Row(task_id=uuid4(), key="k"))
+    sd.register(registered, registry=registry, echo=False)
+    root = YieldsIt(dep=AddOne.ref(registered.id))
+    with pytest.raises(sd.ReferenceYieldedError):
+        sd.build(root, registry=registry)
+    assert "resumed" not in RAN
+
+
+class AlwaysComplete(sd.CompletedTaskReferenceABC, sd.LoadableTask[int]):
+    """Complete in any process (a subprocess sees no ``ROWS``)."""
+
+    def complete(self) -> bool:
+        return True
+
+    def load(self) -> int:
+        return 1
+
+
+class YieldsAlwaysComplete(sd.Task[int]):
+    def run(self):  # type: ignore[override]
+        yield AlwaysComplete(task_id=uuid4())
+        self._save(1)
+
+
+def test_process_pool_refuses_a_complete_yielded_reference(
+    default_local_target_tmp_path, noop_registry
+):
+    """The process pool drives the generator in the subprocess, past
+    all-complete batches: the reference is refused there, first."""
+    from stardag.build import (
+        DefaultExecutionModeSelector,
+        HybridConcurrentTaskExecutor,
+    )
+
+    executor = HybridConcurrentTaskExecutor(
+        execution_mode_selector=DefaultExecutionModeSelector(
+            sync_run_default="process"
+        ),
+        max_process_workers=1,
+    )
+    root = YieldsAlwaysComplete()
+    with pytest.raises(sd.ReferenceYieldedError):
+        sd.build(root, task_executor=executor, registry=noop_registry)
+    assert not root.complete()
