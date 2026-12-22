@@ -25,6 +25,7 @@ Core components:
 - :class:`Task` - Task with automatic serialization and filesystem targets
 - :class:`LoadableTask` - Abstract base for tasks with ``load() -> T``
 - :class:`TargetTask` - Base class for tasks with typed target outputs
+- :class:`CompletedTaskReferenceABC` - Depend on an already built task by its id
 - :class:`Depends` - Dependency injection type annotation
 - :func:`build` - Execute task and its dependencies
 - :func:`register` - Register tasks without running them, printing a handle
@@ -45,6 +46,7 @@ from stardag._core.base_task import (
     flatten_task_struct,
     namespace,
 )
+from stardag._core.completed_reference import CompletedTaskReferenceABC
 from stardag._core.decorator import Depends, task
 from stardag._core.hashable_set import HashableSet, HashSafeSetSerializer
 from stardag._core.rehydrate import (
@@ -88,6 +90,9 @@ from stardag.exceptions import (
     ExecutionCancelled,
     InstanceConflictError,
     PlanOnlyUnsupportedError,
+    ReferenceIncompleteError,
+    ReferenceNotRunnableError,
+    ReferencesUnsupportedError,
     StardagError,
     ResumableInterruption,
     TokenExpiredError,
@@ -125,6 +130,7 @@ __all__ = [
     "build_sequential",
     "build_sequential_aio",
     "cancellation_requested",
+    "CompletedTaskReferenceABC",
     "config_provider",
     "Depends",
     "DirectoryTarget",
@@ -146,6 +152,9 @@ __all__ = [
     "registry_provider",
     "ExecutionCancelled",
     "PlanOnlyUnsupportedError",
+    "ReferenceIncompleteError",
+    "ReferenceNotRunnableError",
+    "ReferencesUnsupportedError",
     "InstanceConflictError",
     "UnstableSerializationError",
     "check_serialization_stability",

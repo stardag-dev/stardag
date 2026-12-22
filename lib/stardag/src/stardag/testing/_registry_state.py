@@ -158,6 +158,9 @@ class TaskRow:
     #: Created by ``add_instance`` (a test seeding a body), which cannot
     #: know the output URI: the first registration of the task supplies it.
     seeded: bool = False
+    #: Created by a completed task reference's item: its identity columns
+    #: are the reference class's, overwritten by the first real item.
+    identity_provisional: bool = False
 
 
 @dataclass

@@ -47,6 +47,12 @@ class RegistrationItem(BaseModel):
     registry marks the task COMPLETED on a positive observation and
     withdraws a completion on a negative one (the only path out of
     COMPLETED, design.md "Invalidation").
+
+    ``is_reference`` marks the instance of a completed task reference
+    (``sd.CompletedTaskReferenceABC``): never scheduled, sent with
+    ``declared_upstreams=[]`` and ``observed_complete=True``. The key is on
+    the wire only when true, so a build without references sends exactly
+    what an older registry accepts.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -61,9 +67,14 @@ class RegistrationItem(BaseModel):
     declared_upstreams: list[str] | None = None
     observed_complete: bool = False
     observed_at: datetime
+    is_reference: bool = False
 
     def wire(self) -> dict[str, Any]:
-        return self.model_dump(mode="json")
+        data = self.model_dump(mode="json")
+        if not self.is_reference:
+            # Omitted, not sent as false: an older registry forbids the key.
+            del data["is_reference"]
+        return data
 
 
 # -----------------------------------------------------------------------------

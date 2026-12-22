@@ -40,13 +40,14 @@ from uuid import UUID
 import uuid6
 
 from stardag._core.base_task import BaseTask, TaskStruct, flatten_task_struct
+from stardag._core.completed_reference import is_reference
 from stardag._core.task_ref import resolve_refs_aio
 from stardag._core.instance import (
     SeenInstances,
     check_serialization_stability,
     extend_path,
 )
-from stardag.exceptions import APIError, StardagError
+from stardag.exceptions import APIError, ReferenceIncompleteError, StardagError
 from stardag.registry import PlanInfo, RegistrationItem, RegistryABC
 from stardag.target._freshness import begin_observation
 
@@ -108,7 +109,18 @@ def registration_item(
     observed_complete: bool,
     observed_at: datetime,
 ) -> RegistrationItem:
-    """The registration item of one task object (one instance)."""
+    """The registration item of one task object (one instance).
+
+    A completed task reference is always sent as a complete leaf
+    (``declared_upstreams=[]``, ``observed_complete=True``) flagged
+    ``is_reference``, whatever the caller passed: the registry refuses a
+    reference item in any other shape, and the walk has already refused an
+    incomplete one (:class:`~stardag.exceptions.ReferenceIncompleteError`).
+    """
+    reference = is_reference(task)
+    if reference:
+        declared_upstreams = []
+        observed_complete = True
     return RegistrationItem(
         task_id=str(task.id),
         task_namespace=task.get_namespace(),
@@ -122,6 +134,7 @@ def registration_item(
         else [str(dep.instance_hash) for dep in declared_upstreams],
         observed_complete=observed_complete,
         observed_at=observed_at,
+        is_reference=reference,
     )
 
 
@@ -276,6 +289,9 @@ async def walk_aio(
         InstanceConflictError: Two constructions of one task id differ.
         UnstableSerializationError: An instance body is not a fixed point.
         RequiresError: A task's ``requires()`` raised.
+        ReferenceIncompleteError: A completed task reference the walk
+            reached is not complete (all of them are named). Nothing has
+            been registered or run.
 
     A completion check that raises (the target backend is unreachable)
     propagates as itself: an outage, not a verdict on the task.
@@ -292,6 +308,7 @@ async def walk_aio(
     lock = asyncio.Lock()
     visited: set[UUID] = set()
     semaphore = asyncio.Semaphore(max(1, max_concurrent_discover))
+    incomplete_references: list[BaseTask] = []
 
     async def visit(task: BaseTask, parent_path: str | None) -> None:
         path = extend_path(parent_path, task)
@@ -311,6 +328,13 @@ async def walk_aio(
             complete = await task.complete_aio()
         walk.observed_at[task.id] = _now()
         walk.complete[task.id] = complete
+        if is_reference(task):
+            # A leaf, never expanded nor run; an incomplete one fails the
+            # walk below, once every reference has been checked.
+            walk.deps[task.id] = []
+            if not complete:
+                incomplete_references.append(task)
+            return
         if complete and not register_all:
             return
         if prior is not None and task.id in prior.deps:
@@ -325,6 +349,10 @@ async def walk_aio(
         await run_concurrently([partial(visit, dep, path) for dep in deps])
 
     await run_concurrently([partial(visit, root, root_path) for root in root_list])
+    if incomplete_references:
+        raise ReferenceIncompleteError(
+            [(type(t).__name__, str(t.id)) for t in sorted(incomplete_references)]
+        )
 
     emitted: set[UUID] = set()
 

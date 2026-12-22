@@ -4,6 +4,9 @@ This module provides exception classes for API and authentication errors,
 with clear error messages that can be propagated to CLI output.
 """
 
+from collections.abc import Sequence
+from typing import Any
+
 
 class StardagError(Exception):
     """Base exception for all Stardag SDK errors."""
@@ -185,6 +188,48 @@ class PlanOnlyUnsupportedError(StardagError):
     """The registry does not support plan-only builds (``sd.register``,
     ``sd.build(..., plan_only=True)``): it predates them and refused the
     request. Upgrade the registry; nothing was registered."""
+
+
+class ReferenceNotRunnableError(StardagError):
+    """A completed task reference (``sd.CompletedTaskReferenceABC``) was
+    asked to run. A reference names a task that is already built; a build
+    checks it and never schedules it, so reaching ``run()`` is a defect in
+    whatever handed it over, and never succeeds silently."""
+
+    def __init__(self, task_class: str, task_id: str):
+        self.task_class = task_class
+        self.task_id = task_id
+        super().__init__(
+            f"{task_class} {task_id} is a completed task reference and cannot "
+            "be run: it names a task that is already built."
+        )
+
+    def __reduce__(self) -> Any:
+        # Pickled across processes (a worker's failure); rebuilt from the
+        # constructor's own arguments, not the message.
+        return (type(self), (self.task_class, self.task_id))
+
+
+class ReferenceIncompleteError(StardagError):
+    """A build holds completed task references whose ``complete()`` is
+    false. Raised by discovery, before anything is registered or run.
+
+    :attr:`references` lists ``(class name, task id)`` of every incomplete
+    reference the walk reached.
+    """
+
+    def __init__(self, references: "Sequence[tuple[str, str]]"):
+        self.references = tuple(references)
+        listed = "; ".join(f"{name} {task_id}" for name, task_id in self.references)
+        super().__init__(
+            f"{len(self.references)} completed task reference(s) are not "
+            f"complete: {listed}. A reference is never built; make the "
+            "referenced output exist (or fix its complete()), or depend on a "
+            "task that builds it."
+        )
+
+    def __reduce__(self) -> Any:
+        return (type(self), (self.references,))
 
 
 class APIError(StardagError):
@@ -383,3 +428,18 @@ class QuotaExceededError(APIError):
 
     def __init__(self, detail: str | None = None):
         super().__init__("Quota exceeded", status_code=429, detail=detail)
+
+
+class ReferencesUnsupportedError(APIError):
+    """The registry does not support completed task references: it predates
+    them and refused a registration item carrying ``is_reference``. Upgrade
+    the registry; the refused request registered nothing."""
+
+    def __init__(self, detail: str | None = None, payload: dict | None = None):
+        super().__init__(
+            "This registry does not support completed task references "
+            "(sd.CompletedTaskReferenceABC); upgrade the registry",
+            status_code=422,
+            detail=detail,
+            payload=payload,
+        )

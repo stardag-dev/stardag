@@ -69,6 +69,14 @@ class PlansMixin(TransitionsMixin):
                 raise refuse(
                     "clock_skew", "observed_at is ahead of the registry", status=400
                 )
+            if item.is_reference and (
+                item.declared_upstreams != [] or not item.observed_complete
+            ):
+                raise refuse(
+                    "reference_item_invalid",
+                    "a reference item is a complete leaf",
+                    status=400,
+                )
             seen = by_hash.get(item.instance_hash)
             if seen is not None and (
                 seen.body != item.body or seen.task_id != item.task_id
@@ -93,9 +101,27 @@ class PlansMixin(TransitionsMixin):
                 task.output_uri = item.output_uri
                 task.seeded = False
             if task is None:
-                task = TaskRow(item.task_id, *identity, status_at=now)
+                task = TaskRow(
+                    item.task_id,
+                    *identity,
+                    status_at=now,
+                    identity_provisional=item.is_reference,
+                )
                 self.tasks[item.task_id] = task
                 counts["tasks_created"] += 1
+            elif item.is_reference:
+                # A reference never conflicts on identity: it is an
+                # instance of the task it names, whatever its own class.
+                pass
+            elif task.identity_provisional:
+                # The first real item of a task a reference created.
+                (
+                    task.task_namespace,
+                    task.task_name,
+                    task.version,
+                    task.output_uri,
+                ) = identity
+                task.identity_provisional = False
             elif (
                 task.task_namespace,
                 task.task_name,
@@ -278,7 +304,11 @@ class PlansMixin(TransitionsMixin):
         with self.transaction():
             if not roots:
                 raise refuse("no_roots", status=400)
-            if any(r.declared_upstreams is not None for r in roots):
+            # A completed task reference is a leaf, sent as such
+            # (``declared_upstreams=[]``) wherever it appears, roots too.
+            if any(
+                r.declared_upstreams is not None and not r.is_reference for r in roots
+            ):
                 raise refuse("root_declared_upstreams", status=400)
             build = self.build(build_id)
             if {r.task_id for r in roots} != set(build.root_task_ids):

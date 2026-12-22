@@ -48,6 +48,7 @@ from stardag.exceptions import (
     NotFoundError,
     QuotaExceededError,
     RateLimitError,
+    ReferencesUnsupportedError,
     TokenExpiredError,
 )
 from stardag.registry._auth import StardagAPIKeyAuth, StardagTokenAuth
@@ -332,6 +333,21 @@ def _already_gone(
         error.code,
     )
     return True
+
+
+def _refuses_is_reference(raw: Any) -> bool:
+    """An older registry's refusal of a registration item's ``is_reference``
+    key: FastAPI's 422 with an ``extra_forbidden`` error located at it. The
+    SDK sends the key only for a completed task reference, so this is
+    exactly "the registry predates references"; any other 422 is not."""
+    if not isinstance(raw, list):
+        return False
+    return any(
+        isinstance(err, dict)
+        and err.get("type") == "extra_forbidden"
+        and "is_reference" in (err.get("loc") or ())
+        for err in raw
+    )
 
 
 def _json_or_none(response: httpx.Response) -> Any:
@@ -679,6 +695,8 @@ class HTTPTransport:
                     payload=payload,
                 )
             raise QuotaExceededError(detail=detail)
+        if status_code == 422 and _refuses_is_reference(raw):
+            raise ReferencesUnsupportedError(detail=detail)
         raise APIError(
             f"{operation} failed",
             status_code=status_code,
