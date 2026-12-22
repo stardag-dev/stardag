@@ -337,7 +337,21 @@ async def build_aio(
         app_name=task_executor.deployment_app_name() if task_executor else None,
         resume_build_id=resume_build_id,
     )
-    await session.register(walk)
+    try:
+        await session.register(walk)
+    except BaseException as error:
+        # The build is RUNNING once opened: fail it (best effort) rather
+        # than leave it so, and raise the registration's own error.
+        try:
+            await session.finish(
+                error if isinstance(error, Exception) else RuntimeError(str(error))
+            )
+        except Exception as finish_error:
+            logger.warning(
+                f"Could not fail build {session.build_id} after its "
+                f"registration failed: {finish_error}"
+            )
+        raise
 
     run_wrapper = _PrefectTaskRunWrapper(
         session,
@@ -528,7 +542,7 @@ async def _build_dag_recursive(
 
         @prefect_task(name=f"{task_ref.slug}-dynamic")
         async def stardag_dynamic_task():
-            if not task.complete():
+            if not await task.complete_aio():
                 try:
                     result = await run_wrapper.run(task)
                     if result is None:
@@ -543,7 +557,7 @@ async def _build_dag_recursive(
                         deps = await resolve_refs_aio(
                             flatten_task_struct(requires), registry
                         )
-                        completed = [dep.complete() for dep in deps]
+                        completed = [await dep.complete_aio() for dep in deps]
                         logger.debug(f"Initial deps: {deps}, completed: {completed}")
                         while all(completed):
                             logger.debug("All deps complete")
@@ -551,7 +565,7 @@ async def _build_dag_recursive(
                             deps = await resolve_refs_aio(
                                 flatten_task_struct(requires), registry
                             )
-                            completed = [dep.complete() for dep in deps]
+                            completed = [await dep.complete_aio() for dep in deps]
                             logger.debug(f"Deps: {deps}, completed: {completed}")
 
                         await run_wrapper.suspended(task, deps)
@@ -583,7 +597,7 @@ async def _build_dag_recursive(
 
     @prefect_task(name=task_ref.slug)
     async def stardag_task():
-        if not task.complete():
+        if not await task.complete_aio():
             res = await run_wrapper.run(task)
             if res is not None:
                 raise AssertionError(

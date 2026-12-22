@@ -43,7 +43,8 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   for a task whose identity no real task class registered. On a task a real
   class registered and the registry does not hold completed, the build
   fails right after registration, before any work, with
-  `sd.ReferenceBlockedError`. `allow_reference_completion=True` (on
+  `sd.ReferenceBlockedError`; a reference a running task yields fails that
+  task the same way before it resumes. `allow_reference_completion=True` (on
   `sd.build` / `build_aio`, the sequential builds, `sd.register`, the
   Prefect builds and `StardagApp.build_trigger`) accepts the reference's
   check for that build; it is sent on build creation only when true. A

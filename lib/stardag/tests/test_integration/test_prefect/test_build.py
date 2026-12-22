@@ -260,3 +260,86 @@ async def test_a_reference_root_beside_the_real_task_conflicts(
     with pytest.raises(sd.InstanceConflictError):
         await build_it()
     assert registry.builds == {}
+
+
+@pytest.mark.skipif(not prefect_available, reason="Prefect is not installed")
+async def test_a_blocked_reference_fails_the_opened_build(
+    default_in_memory_fs_target,
+):
+    """A registration failure after the build was opened (here a blocked
+    reference) fails that build rather than leaving it RUNNING."""
+    from stardag.testing import InMemoryRegistry
+
+    from tests.test_build.test_completed_references import (
+        ROWS,
+        AddOne,
+        Produced,
+        Row,
+    )
+
+    assert build_aio is not None
+    registry = InMemoryRegistry()
+    real = Produced(value=12)
+    await sd.register_aio(real, registry=registry, echo=False)
+    ROWS["k"] = 1
+
+    @flow  # type: ignore
+    async def build_it():
+        await build_aio(  # type: ignore
+            AddOne(upstream=Row(task_id=real.id, key="k")), registry=registry
+        )
+
+    with pytest.raises(sd.ReferenceBlockedError):
+        await build_it()
+    (build,) = [b for b in registry.builds.values() if not b.plan_only]
+    assert build.status == "failed"
+    ROWS.clear()
+
+
+class _AsyncOnlyRow(sd.CompletedTaskReferenceABC, sd.LoadableTask[int]):
+    """Only ``complete_aio()``: a sync ``complete()`` inside Prefect's event
+    loop would raise."""
+
+    async def complete_aio(self) -> bool:
+        return True
+
+    def load(self) -> int:
+        return 5
+
+
+class _AsyncOnlyAsset(sd.CompletedExternalTaskABC, sd.LoadableTask[int]):
+    uri: str
+
+    async def _complete_aio(self) -> bool:
+        return True
+
+    def load(self) -> int:
+        return 6
+
+
+@pytest.mark.skipif(not prefect_available, reason="Prefect is not installed")
+async def test_async_only_completion_checks_run_in_prefect(
+    default_in_memory_fs_target,
+):
+    from uuid import uuid4
+
+    from stardag.testing import InMemoryRegistry
+
+    from tests.test_build.test_completed_references import RAN, AddOne
+
+    assert build_aio is not None
+    RAN.clear()
+    via_ref = AddOne(upstream=_AsyncOnlyRow(task_id=uuid4()))
+    via_asset = AddOne(upstream=_AsyncOnlyAsset(uri="s3://bucket/a"))
+
+    @flow  # type: ignore
+    async def build_it():
+        futures = await build_aio(  # type: ignore
+            [via_ref, via_asset], registry=InMemoryRegistry()
+        )
+        for future in futures.values():
+            future.wait()
+
+    await build_it()
+    assert via_ref.load() == 6 and via_asset.load() == 7
+    RAN.clear()

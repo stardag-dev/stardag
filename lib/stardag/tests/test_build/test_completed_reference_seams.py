@@ -226,6 +226,80 @@ class TestReferenceRoots:
         )
 
 
+class TestFreshRootChecks:
+    def test_reference_roots_are_checked_after_a_fresh_observation(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from stardag.build import _registration
+
+        calls: list[int] = []
+        monkeypatch.setattr(
+            _registration, "begin_observation", lambda: calls.append(1) or 0.0
+        )
+        ROWS["k"] = 1
+        roots = [_row(), Produced(value=1)]
+        assert _registration.drop_reference_roots(roots) == roots[1:]
+        assert asyncio.run(_registration.drop_reference_roots_aio(roots)) == roots[1:]
+        assert len(calls) == 2
+        _registration.drop_reference_roots(roots[1:])
+        assert len(calls) == 2  # nothing to check, nothing observed
+
+
+class YieldsReference(sd.Task[int]):
+    """Yields a completed task reference from ``run()``, then loads it."""
+
+    reference: sd.TaskLoads[int]
+
+    def run(self):  # type: ignore[override]
+        yield self.reference
+        RAN.append("YieldsReference")
+        self._save(self.reference.load() + 100)
+
+
+class TestYieldedBlockedReference:
+    """A reference yielded by a running task gets the static phase's check:
+    blocked in the registry, it fails the yielding task before it resumes."""
+
+    @staticmethod
+    def _real_registered_incomplete(registry: InMemoryRegistry) -> Produced:
+        real = Produced(value=11)
+        sd.register(real, registry=registry, echo=False)
+        return real
+
+    @pytest.mark.parametrize("engine_name", ["build", "build_sequential"])
+    def test_a_blocked_yielded_reference_fails_the_yielding_task(
+        self, engine_name: str, default_in_memory_fs_target: Target
+    ):
+        registry = InMemoryRegistry()
+        real = self._real_registered_incomplete(registry)
+        ROWS["k"] = 1
+        root = YieldsReference(reference=Row(task_id=real.id, key="k"))
+        engine = getattr(sd, engine_name)
+        with pytest.raises(BaseException) as excinfo:
+            engine(root, registry=registry)
+        error = excinfo.value
+        while not isinstance(error, sd.ReferenceBlockedError) and getattr(
+            error, "exceptions", None
+        ):
+            error = error.exceptions[0]  # type: ignore[attr-defined]
+        assert isinstance(error, sd.ReferenceBlockedError), repr(excinfo.value)
+        assert "YieldsReference" not in RAN
+        assert not root.complete()
+
+    @pytest.mark.parametrize("engine_name", ["build", "build_sequential"])
+    def test_with_the_flag_the_yielding_task_resumes(
+        self, engine_name: str, default_in_memory_fs_target: Target
+    ):
+        registry = InMemoryRegistry()
+        real = self._real_registered_incomplete(registry)
+        ROWS["k"] = 1
+        root = YieldsReference(reference=Row(task_id=real.id, key="k"))
+        engine = getattr(sd, engine_name)
+        summary = engine(root, registry=registry, allow_reference_completion=True)
+        assert summary.status == BuildExitStatus.SUCCESS
+        assert root.load() == 101
+
+
 class TestInMemoryRegistryOrder:
     def _plan_with_reference_member(self):
         ROWS["k"] = 1

@@ -204,6 +204,9 @@ async def drop_reference_roots_aio(
     references = [r for r in roots if is_reference(r)]
     if not references:
         return list(roots)
+    # A dropped root is never checked again: its answer must be fresh, not a
+    # warm cache's (see ``stardag.target._freshness``).
+    begin_observation()
     semaphore = asyncio.Semaphore(max(1, max_concurrent))
 
     async def check(task: BaseTask) -> bool:
@@ -219,6 +222,7 @@ def drop_reference_roots(roots: Sequence[BaseTask]) -> list[BaseTask]:
     references = [r for r in roots if is_reference(r)]
     if not references:
         return list(roots)
+    begin_observation()
     return _without_reference_roots(roots, [r.complete() for r in references])
 
 
@@ -573,7 +577,10 @@ async def register_plan_aio(
 
 
 async def raise_on_blocked_references_aio(
-    registry: RegistryABC, build_id: UUID
+    registry: RegistryABC,
+    build_id: UUID,
+    *,
+    task_ids: Collection[str] | None = None,
 ) -> None:
     """Fail fast on references the registry will not count as complete.
 
@@ -585,11 +592,19 @@ async def raise_on_blocked_references_aio(
     any work, from the build's frontier; an older registry serves no
     ``blocked`` list, and nothing is raised.
 
+    ``task_ids`` limits the check to those members (the references a yield
+    just registered).
+
     Raises:
         ReferenceBlockedError: Naming each blocked reference.
     """
     frontier = await registry.build_get_frontier_aio(build_id)
-    blocked = [m for m in frontier.blocked if m.reason == "reference_incomplete"]
+    blocked = [
+        m
+        for m in frontier.blocked
+        if m.reason == "reference_incomplete"
+        and (task_ids is None or m.task_id in task_ids)
+    ]
     if blocked:
         raise ReferenceBlockedError(
             [(str(m.body.get("__name", "?")), m.task_id) for m in blocked]

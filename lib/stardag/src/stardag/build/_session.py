@@ -52,6 +52,7 @@ from stardag.build._registration import (
     Walk,
     YieldBatch,
     new_id,
+    raise_on_blocked_references_aio,
     register_plan_aio,
     send_yield_aio,
 )
@@ -554,7 +555,13 @@ class ResidentSession:
     ) -> None:
         """Register a yield (children with their closure, then the dynamic
         edges). Not swallowed: a failure to register fails the task rather
-        than leaving a parent waiting on children the registry never saw."""
+        than leaving a parent waiting on children the registry never saw.
+
+        A completed task reference the yield registered is checked as the
+        static phase checks one: if the registry reports it blocked (its
+        task is a real one not completed, and the build does not allow
+        reference completion), :class:`~stardag.exceptions.ReferenceBlockedError`
+        fails the yielding task before it resumes."""
         if not self.enabled or execution_id is None:
             return
         assert self.plan_id is not None and self.deployment_id is not None
@@ -566,6 +573,16 @@ class ResidentSession:
             execution_id=execution_id,
             deployment_id=self.deployment_id,
         )
+        references = {
+            item.task_id
+            for batch in batches
+            for item in batch.items
+            if item.is_reference
+        }
+        if references and self.build_id is not None:
+            await raise_on_blocked_references_aio(
+                self.registry, self.build_id, task_ids=references
+            )
 
 
 def failure_message(
