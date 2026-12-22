@@ -15,6 +15,11 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   real home used to pick it up as a _project_ config, profile and registry
   included. The real home is now recognised from the account database as
   well as from `HOME`. Project configs elsewhere are found as before.
+- **The fallback default target root follows the current home directory.**
+  Config loading resolved `~/.stardag/local-target-roots/default/default`
+  once at import (`DEFAULT_TARGET_ROOT`), so a `HOME` changed afterwards
+  was ignored. It now resolves it when loading, via the new
+  `stardag.config.paths.get_default_target_root()`; the constant stays.
 - **Test isolation from a developer's stardag config** (STA-192).
   `stardag.testing.hermetic_stardag_config(root)` runs the enclosed code
   offline: `STARDAG_*` unset, `HOME` pointed at an empty directory, an

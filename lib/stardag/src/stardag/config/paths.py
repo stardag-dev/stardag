@@ -48,6 +48,16 @@ def get_id_cache_path() -> Path:
     return get_stardag_dir() / "id-cache.json"
 
 
+def get_default_target_root() -> str:
+    """The default local target root, resolved against the home directory now.
+
+    ``DEFAULT_TARGET_ROOT`` is the same path resolved once at import; config
+    loading uses this instead, so a home directory changed after import (as
+    test isolation does) is honoured.
+    """
+    return str((get_local_target_roots_dir() / "default" / "default").absolute())
+
+
 def get_registry_cache_dir() -> Path:
     """Get the instance-body cache directory (~/.stardag/registry-cache)."""
     return get_stardag_dir() / "registry-cache"
@@ -202,6 +212,7 @@ __all__ = [
     "get_id_cache_path",
     "get_local_target_roots_dir",
     "get_registry_cache_dir",
+    "get_default_target_root",
     "_sanitize_user_for_path",
     "get_registry_credentials_path",
     "get_access_token_cache_path",

@@ -19,7 +19,12 @@ import pytest
 
 import stardag as sd
 from stardag import LocalFileTarget
-from stardag.config import clear_config_cache, config_provider, load_config
+from stardag.config import (
+    TargetConfig,
+    clear_config_cache,
+    config_provider,
+    load_config,
+)
 from stardag.registry import NoOpRegistry, registry_provider
 from stardag.target.serialize import FileSerializable
 from stardag.testing import InMemoryRegistry, hermetic_stardag_config
@@ -44,6 +49,15 @@ def test_home_is_an_empty_directory():
     assert not (Path.home() / ".stardag").exists()
     clear_config_cache()
     assert load_config().registry is None
+
+
+def test_reloaded_default_target_root_is_under_the_isolated_home():
+    """A reload falls back to the default target root under the *current*
+    home, not the one resolved when stardag was imported."""
+    clear_config_cache()
+    root = load_config().target.roots["default"]
+    assert Path(root).is_relative_to(Path.home())
+    assert TargetConfig().roots["default"] == root
 
 
 def test_default_target_root_is_local():

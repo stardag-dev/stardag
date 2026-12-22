@@ -8,7 +8,6 @@ from pydantic import SecretStr
 
 from stardag.config import (
     DEFAULT_API_TIMEOUT,
-    DEFAULT_TARGET_ROOT,
     DEFAULT_TARGET_ROOT_KEY,
     ConfigContext,
     RegistryAuth,
@@ -19,7 +18,7 @@ from stardag.config import (
     load_config,
 )
 from stardag.config.models import ProfileConfig, TomlConfig
-from stardag.config.paths import find_project_config
+from stardag.config.paths import find_project_config, get_default_target_root
 
 
 @pytest.fixture
@@ -186,7 +185,9 @@ class TestLoadConfig:
 
         config = load_config(use_project_config=False)
 
-        assert config.target.roots == {DEFAULT_TARGET_ROOT_KEY: DEFAULT_TARGET_ROOT}
+        assert config.target.roots == {
+            DEFAULT_TARGET_ROOT_KEY: get_default_target_root()
+        }
         assert config.registry is None
 
     def test_loads_from_user_config_toml(self, temp_stardag_dir, monkeypatch):
