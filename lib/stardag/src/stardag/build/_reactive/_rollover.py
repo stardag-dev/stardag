@@ -33,7 +33,7 @@ from stardag.build._deployment import (
 )
 from stardag.build._registration import Walk, register_plan_aio, walk_aio
 from stardag.build._settings import settings_applied
-from stardag.exceptions import APIError
+from stardag.exceptions import APIError, ReferenceBlockedError
 from stardag.registry import BuildFrontier, RegistryABC
 
 logger = logging.getLogger(__name__)
@@ -151,6 +151,8 @@ async def roll_over_aio(
             if e.code in _SUPERSEDED_CODES:
                 return "superseded"
             await _fail(registry, build_id, "registering the new plan failed", e)
+        except ReferenceBlockedError as e:
+            await _fail(registry, build_id, "a completed task reference is blocked", e)
     logger.info(
         f"Tick for build {build_id}: rolled over to deployment {own_deployment_id}"
         f" — {len(walk.incomplete)} incomplete task(s) planned, "

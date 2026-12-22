@@ -75,13 +75,19 @@ class RegistryABC(RegistryLedgerABC, RegistryReadsABC):
         description: str | None = None,
         executor_metadata: dict[str, Any] | None = None,
         plan_only: bool = False,
+        allow_reference_completion: bool = False,
     ) -> BuildInfo:
         """``POST /builds``: a RUNNING build requesting ``root_task_ids``.
         Idempotent on a client-minted ``build_id``.
 
         ``plan_only``: a build that registers and runs nothing, created
         PENDING and ended REGISTERED by :meth:`build_registered`. An older
-        registry refuses the field (422)."""
+        registry refuses the field (422).
+
+        ``allow_reference_completion``: a completed task reference's
+        observation completes its task even when a real task class
+        registered it (by default only a task no real class registered).
+        An older registry refuses the field (422)."""
         raise _missing(self, "build_create")
 
     async def build_create_aio(
@@ -93,9 +99,10 @@ class RegistryABC(RegistryLedgerABC, RegistryReadsABC):
         description: str | None = None,
         executor_metadata: dict[str, Any] | None = None,
         plan_only: bool = False,
+        allow_reference_completion: bool = False,
     ) -> BuildInfo:
-        # The keyword only when set: a subclass implementing the signature
-        # from before plan-only builds keeps working for ordinary ones.
+        # The keywords only when set: a subclass implementing the signature
+        # from before them keeps working for ordinary builds.
         return self.build_create(
             root_task_ids=root_task_ids,
             build_id=build_id,
@@ -103,6 +110,11 @@ class RegistryABC(RegistryLedgerABC, RegistryReadsABC):
             description=description,
             executor_metadata=executor_metadata,
             **({"plan_only": True} if plan_only else {}),
+            **(
+                {"allow_reference_completion": True}
+                if allow_reference_completion
+                else {}
+            ),
         )
 
     def build_get(self, build_id: UUID) -> BuildInfo:

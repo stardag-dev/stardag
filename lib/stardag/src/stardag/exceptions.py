@@ -430,10 +430,38 @@ class QuotaExceededError(APIError):
         super().__init__("Quota exceeded", status_code=429, detail=detail)
 
 
+class ReferenceBlockedError(StardagError):
+    """Completed task references whose task the registry records as not
+    completed, after the build registered them. The registry completes a
+    task from a reference's own check only when no real task class has
+    registered it (or the build allows it), so these references are blocked
+    and nothing downstream of them could run. Raised after registration,
+    before any work; the build is failed.
+
+    :attr:`references` lists ``(class name, task id)``.
+    """
+
+    def __init__(self, references: "Sequence[tuple[str, str]]"):
+        self.references = tuple(references)
+        listed = "; ".join(f"{name} {task_id}" for name, task_id in self.references)
+        super().__init__(
+            f"{len(self.references)} completed task reference(s) are blocked: "
+            f"{listed}. The registry records the referenced task as not "
+            "completed, and a reference's own complete() does not override a "
+            "task a real class registered. Build the referenced task, or pass "
+            "allow_reference_completion=True to accept the reference's own "
+            "check as the task's completion."
+        )
+
+    def __reduce__(self) -> Any:
+        return (type(self), (self.references,))
+
+
 class ReferencesUnsupportedError(APIError):
     """The registry does not support completed task references: it predates
-    them and refused a registration item carrying ``is_reference``. Upgrade
-    the registry; the refused request registered nothing."""
+    them and refused a registration item carrying ``is_reference`` (or a
+    build created with ``allow_reference_completion``). Upgrade the
+    registry; the refused request registered nothing."""
 
     def __init__(self, detail: str | None = None, payload: dict | None = None):
         super().__init__(

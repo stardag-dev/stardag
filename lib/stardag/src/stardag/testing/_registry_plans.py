@@ -257,6 +257,15 @@ class PlansMixin(TransitionsMixin):
         item: RegistrationItem,
         counts: dict[str, int],
     ) -> None:
+        if (
+            item.is_reference
+            and not task.identity_provisional
+            and not self.builds[plan.build_id].allow_reference_completion
+        ):
+            # A reference's own check completes only a task no real class
+            # registered, unless the build allows it: otherwise the member
+            # is reported blocked while the task is not COMPLETED.
+            return
         if item.observed_complete:
             if task.status != "completed" and not self.live(task):
                 if task.status == "running":

@@ -138,7 +138,9 @@ class PlanOnlyResult:
     roots: list[RegisteredTask]
     task_count: TaskCount
     #: One per given task, in order (a repeated task repeats its root): what
-    #: ``sd.register`` returns, as references.
+    #: ``sd.register`` returns, as references. A completed task reference
+    #: given as a task (never a root) has no entry; ``sd.register`` refuses
+    #: one, so its result stays one handle per given task.
     requested: list[RegisteredTask]
 
     def summary(self) -> BuildSummary:
@@ -185,6 +187,7 @@ async def build_plan_only_aio(
     settings: Mapping[str, str] | None = None,
     description: str | None = None,
     max_concurrent_discover: int = DEFAULT_MAX_CONCURRENT_DISCOVER,
+    allow_reference_completion: bool = False,
 ) -> PlanOnlyResult:
     """Register ``tasks`` and their static closure; run nothing.
 
@@ -225,7 +228,10 @@ async def build_plan_only_aio(
         app_name = task_executor.deployment_app_name()
     checked_settings = await resolve_settings_aio(registry, None, settings)
     session = ResidentSession(
-        registry, on_registry_failure="raise", settings=checked_settings
+        registry,
+        on_registry_failure="raise",
+        settings=checked_settings,
+        allow_reference_completion=allow_reference_completion,
     )
     with resident_settings(checked_settings):
         # Before anything is sent: a conflict or an unstable body fails here,
@@ -307,6 +313,7 @@ async def register_aio(
     app_name: str | None = None,
     settings: Mapping[str, str] | None = None,
     echo: bool = True,
+    allow_reference_completion: bool = False,
 ) -> list[TaskRef]:
     """Register ``tasks`` without running them, and return a reference per
     root.
@@ -332,6 +339,9 @@ async def register_aio(
         settings: Environment variables applied for the walk; part of the
             scope.
         echo: Print the handles (default).
+        allow_reference_completion: Accept a completed task reference's own
+            check as its task's completion, also for a task a real class
+            registered (see :func:`stardag.build`).
 
     Returns:
         One :class:`~stardag.TaskRef` per given task, in order, pinned to the
@@ -339,11 +349,31 @@ async def register_aio(
         ``.hydrate()`` for the task. Pass it wherever the task goes.
 
     Raises:
+        ValueError: A given task is a completed task reference
+            (``sd.CompletedTaskReferenceABC``). A reference is never
+            registered as a root, so it has no handle to return; it is
+            registered with the tasks that depend on it. Pass those.
         APIError: An annotation was refused (an invalid tag, 422). The
             registration itself stands: the build is already REGISTERED.
     """
+    given = [tasks] if isinstance(tasks, BaseTask) else list(tasks)
+    references = [t for t in given if is_reference(t)]
+    if references:
+        # Refused rather than dropped: the result is one handle per given
+        # task, in order, and a reference has none.
+        listed = ", ".join(f"{type(t).__name__} {t.id}" for t in references)
+        raise ValueError(
+            f"sd.register was given completed task reference(s) ({listed}). A "
+            "reference is never registered as a root, so it has no handle to "
+            "return: it is registered with the tasks that depend on it. "
+            "Register those instead."
+        )
     result = await build_plan_only_aio(
-        tasks, registry=registry, app_name=app_name, settings=settings
+        given,
+        registry=registry,
+        app_name=app_name,
+        settings=settings,
+        allow_reference_completion=allow_reference_completion,
     )
     if tags is not None or task_description is not None:
         await _annotate(
@@ -388,6 +418,7 @@ def register(
     app_name: str | None = None,
     settings: Mapping[str, str] | None = None,
     echo: bool = True,
+    allow_reference_completion: bool = False,
 ) -> list[TaskRef]:
     """Register tasks without running them (sync wrapper for
     :func:`register_aio`; see it for the arguments)."""
@@ -401,6 +432,7 @@ def register(
                 app_name=app_name,
                 settings=settings,
                 echo=echo,
+                allow_reference_completion=allow_reference_completion,
             )
         )
     except RuntimeError as e:

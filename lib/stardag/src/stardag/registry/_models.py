@@ -114,6 +114,10 @@ class BuildInfo(_Response):
     #: Registers and runs nothing: created PENDING, ends REGISTERED. False
     #: from a registry that does not serve it.
     plan_only: bool = False
+    #: A completed task reference's observation completes its task even
+    #: when a real task class registered it. False from a registry that
+    #: does not serve it.
+    allow_reference_completion: bool = False
 
 
 class BuildListPage(_Response):

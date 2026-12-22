@@ -172,6 +172,7 @@ class _Triggering:
         reactive: bool = False,
         tick_kwargs: dict[str, typing.Any] | None = None,
         settings: typing.Mapping[str, str] | None = None,
+        allow_reference_completion: bool = False,
     ) -> BuildTriggerResult:
         """Trigger a build with a registry build id minted at the trigger.
 
@@ -204,13 +205,17 @@ class _Triggering:
                 ``MODAL_*`` keys are refused. Omitted on a re-trigger
                 (``build_id``), the build's active plan's settings are
                 reused; ``{}`` explicitly means none.
+            allow_reference_completion: Accept a completed task reference's
+                own check as its task's completion, also for a task a real
+                class registered (see :func:`stardag.build`). Stored on a
+                new build; a re-trigger (``build_id``) keeps the build's own.
 
         Returns:
             BuildTriggerResult with the build id and the spawned call.
         """
         checked_settings = validate_settings(settings)
         merged_kwargs = dict(build_kwargs or {})
-        for reserved in ("resume_build_id", "settings"):
+        for reserved in ("resume_build_id", "settings", "allow_reference_completion"):
             if reserved in merged_kwargs:
                 raise TypeError(
                     f"build_kwargs must not contain {reserved!r}; pass it to "
@@ -286,6 +291,15 @@ class _Triggering:
                 build_id=new_id(),
                 description=description,
                 executor_metadata=executor_metadata,
+                # Only when set: a registry predating references refuses it.
+                **(
+                    typing.cast(
+                        dict[str, typing.Any],
+                        {"allow_reference_completion": True},
+                    )
+                    if allow_reference_completion
+                    else {}
+                ),
             ).id
         elif not is_noop_registry(registry):
             # Un-terminal a re-triggered build (a no-op on a running one).

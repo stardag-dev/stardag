@@ -133,6 +133,7 @@ class ReadsMixin(RegistryState):
             reactive_tick_kwargs=build.reactive_tick_kwargs,
             error_message=build.error_message if build.status == "failed" else None,
             plan_only=build.plan_only,
+            allow_reference_completion=build.allow_reference_completion,
         )
 
     def build_list_page(

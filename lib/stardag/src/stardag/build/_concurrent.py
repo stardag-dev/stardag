@@ -496,6 +496,7 @@ def build(
     description: str | None = None,
     raise_on_failure: bool = True,
     plan_only: bool = False,
+    allow_reference_completion: bool = False,
 ) -> BuildSummary:
     """Build tasks concurrently (sync wrapper for build_aio).
 
@@ -526,6 +527,7 @@ def build(
                 description=description,
                 raise_on_failure=raise_on_failure,
                 plan_only=plan_only,
+                allow_reference_completion=allow_reference_completion,
             )
         )
     except RuntimeError as e:

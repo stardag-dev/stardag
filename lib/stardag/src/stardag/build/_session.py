@@ -59,6 +59,7 @@ from stardag.exceptions import (
     EXECUTION_OVER_CODES,
     APIError,
     PlanOnlyUnsupportedError,
+    ReferenceBlockedError,
 )
 from stardag.registry import RegistryABC, is_noop_registry
 
@@ -116,8 +117,13 @@ class ResidentSession:
         claim_config: ClaimConfig | None = None,
         settings: Mapping[str, str] | None = None,
         limit_key_selector: LimitKeySelector | None = None,
+        allow_reference_completion: bool = False,
     ) -> None:
         self.registry = registry
+        #: Sent on build creation (only when true): a completed task
+        #: reference's own check completes its task even when a real task
+        #: class registered it.
+        self.allow_reference_completion = allow_reference_completion
         self.enabled = not is_noop_registry(registry)
         self.on_registry_failure: OnRegistryFailure = on_registry_failure
         self.claim_config = claim_config or ClaimConfig()
@@ -177,21 +183,19 @@ class ResidentSession:
                 self.resumed = True
                 return
             root_task_ids = [str(r.id) for r in roots]
+            # Each keyword only when set: a registry double overriding
+            # ``build_create`` from before it still works for other builds.
+            optional: dict[str, typing.Any] = {}
             if plan_only:
-                build = await self.registry.build_create_aio(
-                    root_task_ids=root_task_ids,
-                    build_id=new_id(),
-                    description=description,
-                    plan_only=True,
-                )
-            else:
-                # Without the keyword: a registry double overriding
-                # ``build_create`` from before plan-only builds still works.
-                build = await self.registry.build_create_aio(
-                    root_task_ids=root_task_ids,
-                    build_id=new_id(),
-                    description=description,
-                )
+                optional["plan_only"] = True
+            if self.allow_reference_completion:
+                optional["allow_reference_completion"] = True
+            build = await self.registry.build_create_aio(
+                root_task_ids=root_task_ids,
+                build_id=new_id(),
+                description=description,
+                **optional,
+            )
             self.build_id = build.id
         except APIError as e:
             # FastAPI's 422 names the refused field (``extra_forbidden`` at
@@ -228,6 +232,9 @@ class ResidentSession:
                 settings=self.settings,
                 retry_failed=self.resumed,
             )
+        except ReferenceBlockedError:
+            # Not an outage: the build cannot run as registered.
+            raise
         except Exception as e:
             ids = ", ".join(str(t.id) for t in walk.order[:5])
             self._degrade(

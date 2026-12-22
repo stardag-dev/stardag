@@ -335,17 +335,23 @@ def _already_gone(
     return True
 
 
-def _refuses_is_reference(raw: Any) -> bool:
-    """An older registry's refusal of a registration item's ``is_reference``
-    key: FastAPI's 422 with an ``extra_forbidden`` error located at it. The
-    SDK sends the key only for a completed task reference, so this is
-    exactly "the registry predates references"; any other 422 is not."""
+#: Request fields the SDK sends only for completed task references.
+_REFERENCE_FIELDS = frozenset({"is_reference", "allow_reference_completion"})
+
+
+def _refuses_reference_field(raw: Any) -> bool:
+    """An older registry's refusal of a completed-task-reference field (a
+    registration item's ``is_reference``, a build's
+    ``allow_reference_completion``): FastAPI's 422 with an
+    ``extra_forbidden`` error located at it. The SDK sends either only when
+    references are in use, so this is exactly "the registry predates
+    references"; any other 422 is not."""
     if not isinstance(raw, list):
         return False
     return any(
         isinstance(err, dict)
         and err.get("type") == "extra_forbidden"
-        and "is_reference" in (err.get("loc") or ())
+        and bool(_REFERENCE_FIELDS.intersection(err.get("loc") or ()))
         for err in raw
     )
 
@@ -695,7 +701,7 @@ class HTTPTransport:
                     payload=payload,
                 )
             raise QuotaExceededError(detail=detail)
-        if status_code == 422 and _refuses_is_reference(raw):
+        if status_code == 422 and _refuses_reference_field(raw):
             raise ReferencesUnsupportedError(detail=detail)
         raise APIError(
             f"{operation} failed",

@@ -127,6 +127,7 @@ async def build_aio(
     description: str | None = None,
     raise_on_failure: bool = True,
     plan_only: bool = False,
+    allow_reference_completion: bool = False,
 ) -> BuildSummary:
     """Build tasks concurrently using hybrid async/thread/process execution.
 
@@ -177,6 +178,13 @@ async def build_aio(
             supports it, and always raises on a registry failure
             (``on_registry_failure`` does not apply); cannot resume. See
             :func:`stardag.register`.
+        allow_reference_completion: Let a completed task reference's own
+            ``complete()`` complete the task it names even when a real task
+            class registered that task and the registry does not hold it
+            COMPLETED. By default the registry accepts a reference's check
+            only for a task no real class registered, and the build fails
+            up front (:class:`~stardag.exceptions.ReferenceBlockedError`).
+            Needs a registry that supports references.
 
     Returns:
         BuildSummary with status, task counts and build id. ``STOPPED``
@@ -195,6 +203,7 @@ async def build_aio(
             settings=settings,
             description=description,
             max_concurrent_discover=max_concurrent_discover,
+            allow_reference_completion=allow_reference_completion,
         )
         return result.summary()
     roots = [tasks] if isinstance(tasks, BaseTask) else list(tasks)
@@ -236,6 +245,7 @@ async def build_aio(
                 claim_config=claim_config,
                 settings=checked_settings,
                 limit_key_selector=limit_key_selector,
+                allow_reference_completion=allow_reference_completion,
             ),
             max_concurrent_discover=max_concurrent_discover,
             register_all=register_all,

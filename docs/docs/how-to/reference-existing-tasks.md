@@ -428,11 +428,31 @@ task with that id is in the same build, plans the real task instead).
 ### In the registry
 
 A reference is registered as an instance of the task it names, flagged as
-a reference, under its own class. It is never scheduled: if the
-referenced task is invalidated afterwards, the reference is reported as
-blocked, not run, and a reactive build that can make no other progress
-fails naming it. If a real task with the same id is registered later, it is
-recorded under its own class as usual, with no conflict.
+a reference, under its own class. It is never scheduled.
+
+Whether its own `complete()` counts as the task's completion depends on
+who registered the task:
+
+- **No real task class has registered it** (an asset Stardag did not
+  build, or a task whose class is gone and was never registered): the
+  reference's check completes it.
+- **A real task class registered it**, and the registry does not hold it
+  completed: the reference does not override the registry. The build fails
+  right after registration, before any work, with
+  `sd.ReferenceBlockedError` naming the reference. Build the referenced
+  task, or pass `allow_reference_completion=True` (to `sd.build`, the
+  sequential builds, `sd.register` or `build_trigger`) to accept the
+  reference's own check for this build.
+
+If the referenced task is invalidated after the build started, the
+reference is reported as blocked, not run, and a reactive build that can
+make no other progress fails naming it. If a real task with the same id is
+registered after a reference, it is recorded under its own class as usual,
+with no conflict.
+
+`sd.register` refuses a reference among the tasks it is given: it returns
+one handle per given task, and a reference, never registered as a root, has
+none. Register the tasks that depend on it.
 
 Registering a build that holds a reference needs a registry that supports
 them. An older one refuses it, and the build fails with

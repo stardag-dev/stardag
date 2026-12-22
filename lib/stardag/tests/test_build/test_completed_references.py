@@ -207,8 +207,12 @@ def test_register_of_references_only_is_refused(
     default_in_memory_fs_target: Target,
 ):
     ROWS["k"] = 1
-    with pytest.raises(ValueError, match="Nothing to register"):
-        sd.register(_row(), registry=InMemoryRegistry(), echo=False)
+    registry = InMemoryRegistry()
+    with pytest.raises(ValueError, match="completed task reference"):
+        sd.register(_row(), registry=registry, echo=False)
+    with pytest.raises(ValueError, match="completed task reference"):
+        sd.register([Produced(value=1), _row()], registry=registry, echo=False)
+    assert registry.builds == {}
 
 
 def test_register_sends_a_reference_item(default_in_memory_fs_target: Target):
@@ -428,3 +432,105 @@ class TestBlockedReference:
 
         frontier = BuildFrontier.model_validate({"build_id": str(uuid4())})
         assert frontier.blocked == []
+
+
+class TestReferenceCompletionRule:
+    """The registry completes a task from a reference's observation only
+    when no real class registered it (a provisional identity), or when the
+    build opts in with ``allow_reference_completion``. Otherwise the build
+    fails right after registration, before any work."""
+
+    @staticmethod
+    def _real_task_registered_incomplete(registry: InMemoryRegistry) -> Produced:
+        """A real task registered (by a plan-only build) and never built."""
+        real = Produced(value=8)
+        sd.register(real, registry=registry, echo=False)
+        assert registry.tasks[str(real.id)].status != "completed"
+        assert not registry.tasks[str(real.id)].identity_provisional
+        return real
+
+    @pytest.mark.parametrize("engine", ENGINES.values(), ids=ENGINES.keys())
+    def test_a_provisional_task_is_completed_by_the_reference(
+        self, engine, default_in_memory_fs_target: Target
+    ):
+        registry = InMemoryRegistry()
+        ROWS["k"] = 1
+        ref = _row()
+        summary = engine(AddOne(upstream=ref), registry)
+        assert summary.status == BuildExitStatus.SUCCESS
+        assert registry.tasks[str(ref.id)].status == "completed"
+
+    @pytest.mark.parametrize("engine", ENGINES.values(), ids=ENGINES.keys())
+    def test_a_real_task_not_completed_fails_fast(
+        self, engine, default_in_memory_fs_target: Target
+    ):
+        registry = InMemoryRegistry()
+        real = self._real_task_registered_incomplete(registry)
+        ROWS["k"] = 1
+        ref = Row(task_id=real.id, key="k")  # its own check says complete
+        with pytest.raises(sd.ReferenceBlockedError) as excinfo:
+            engine(AddOne(upstream=ref), registry)
+        assert excinfo.value.references == (("Row", str(real.id)),)
+        message = str(excinfo.value)
+        assert "not completed" in message
+        assert "allow_reference_completion=True" in message
+        assert RAN == []
+        builds = [b for b in registry.builds.values() if not b.plan_only]
+        (build,) = builds
+        assert build.status == "failed"
+
+    def test_fail_fast_also_when_not_raising(self, default_in_memory_fs_target: Target):
+        registry = InMemoryRegistry()
+        real = self._real_task_registered_incomplete(registry)
+        ROWS["k"] = 1
+        summary = sd.build(
+            AddOne(upstream=Row(task_id=real.id, key="k")),
+            registry=registry,
+            raise_on_failure=False,
+        )
+        assert summary.status == BuildExitStatus.FAILURE
+        assert isinstance(summary.error, sd.ReferenceBlockedError)
+        assert RAN == []
+
+    @pytest.mark.parametrize("engine_name", ["build", "build_sequential"])
+    def test_a_real_task_with_the_flag_is_completed_by_the_reference(
+        self, engine_name, default_in_memory_fs_target: Target
+    ):
+        registry = InMemoryRegistry()
+        real = self._real_task_registered_incomplete(registry)
+        ROWS["k"] = 1
+        downstream = AddOne(upstream=Row(task_id=real.id, key="k"))
+        engine = getattr(sd, engine_name)
+        summary = engine(downstream, registry=registry, allow_reference_completion=True)
+        assert summary.status == BuildExitStatus.SUCCESS
+        assert registry.tasks[str(real.id)].status == "completed"
+        assert downstream.load() == 2
+        assert "Produced(8)" not in RAN
+        (build,) = [b for b in registry.builds.values() if not b.plan_only]
+        assert build.allow_reference_completion
+        (call,) = [c for c in registry.calls_to("build_create") if not c["plan_only"]]
+        assert call["allow_reference_completion"] is True
+
+    def test_register_fails_fast_too(self, default_in_memory_fs_target: Target):
+        registry = InMemoryRegistry()
+        real = self._real_task_registered_incomplete(registry)
+        ROWS["k"] = 1
+        with pytest.raises(sd.ReferenceBlockedError):
+            sd.register(
+                AddOne(upstream=Row(task_id=real.id, key="k")),
+                registry=registry,
+                echo=False,
+            )
+        sd.register(
+            AddOne(upstream=Row(task_id=real.id, key="k")),
+            registry=registry,
+            echo=False,
+            allow_reference_completion=True,
+        )
+        assert registry.tasks[str(real.id)].status == "completed"
+
+    def test_the_error_pickles(self):
+        import pickle
+
+        error = sd.ReferenceBlockedError([("Row", "abc")])
+        assert pickle.loads(pickle.dumps(error)).references == (("Row", "abc"),)

@@ -185,6 +185,14 @@ class TestRoutes:
             2,
         )
 
+    def test_allow_reference_completion_is_sent_only_when_true(self):
+        recorder = _Recorder({("POST", "/api/v2/builds"): BUILD})
+        registry = _registry(recorder)
+        registry.build_create(root_task_ids=["t1"])
+        assert "allow_reference_completion" not in recorder.body()
+        registry.build_create(root_task_ids=["t1"], allow_reference_completion=True)
+        assert recorder.body()["allow_reference_completion"] is True
+
     def test_is_reference_is_on_the_wire_only_when_true(self):
         # Omitted for an ordinary item, so a build without references sends
         # exactly what a registry predating them accepts.
@@ -663,6 +671,18 @@ class TestErrors:
         assert excinfo.value.status_code == 422
         assert "does not support completed task references" in str(excinfo.value)
         assert "upgrade" in str(excinfo.value)
+
+    def test_an_older_registry_refusing_the_build_flag_says_upgrade(self):
+        detail = [
+            {
+                "type": "extra_forbidden",
+                "loc": ["body", "allow_reference_completion"],
+                "msg": "Extra inputs are not permitted",
+            }
+        ]
+        registry = self._refusing(422, detail)
+        with pytest.raises(ReferencesUnsupportedError):
+            registry.build_create(root_task_ids=["t1"], allow_reference_completion=True)
 
     def test_any_other_422_stays_a_plain_api_error(self):
         detail = [

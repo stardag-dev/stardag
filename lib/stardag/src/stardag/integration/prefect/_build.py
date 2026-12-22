@@ -264,6 +264,7 @@ async def build_aio(
     wait_for_completion: bool = True,
     registry: RegistryABC | None = None,
     resume_build_id: UUID | None = None,
+    allow_reference_completion: bool = False,
 ) -> dict[str, PrefectConcurrentFuture]:
     """Build stardag task DAG(s) using Prefect for orchestration.
 
@@ -277,6 +278,9 @@ async def build_aio(
         registry: Registry for tracking task execution
         resume_build_id: Optional build ID to resume. If provided, continues tracking
             events under this existing build instead of starting a new one.
+        allow_reference_completion: Accept a completed task reference's own
+            check as its task's completion, also for a task a real class
+            registered (see :func:`stardag.build`).
 
     Returns:
         Dict mapping task IDs to Prefect futures
@@ -302,7 +306,8 @@ async def build_aio(
                 )
 
     session = ResidentSession(
-        registry if registry is not None else registry_provider.get()
+        registry if registry is not None else registry_provider.get(),
+        allow_reference_completion=allow_reference_completion,
     )
     # Every reference in the DAG becomes its hydrated task first: the
     # registry and the Prefect tasks see real tasks only.

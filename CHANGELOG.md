@@ -25,6 +25,17 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   incomplete reference. `run()` raises `sd.ReferenceNotRunnableError`. A
   reference given as a build root is only checked, never registered as a
   root; a build of complete references only has nothing to do.
+- **A reference completes only a task no real class registered.** The
+  registry accepts a reference's own check as the task's completion only
+  for a task whose identity no real task class registered. On a task a real
+  class registered and the registry does not hold completed, the build
+  fails right after registration, before any work, with
+  `sd.ReferenceBlockedError`. `allow_reference_completion=True` (on
+  `sd.build` / `build_aio`, the sequential builds, `sd.register`, the
+  Prefect build and `StardagApp.build_trigger`) accepts the reference's
+  check for that build; it is sent on build creation only when true.
+- `sd.register` refuses a completed task reference among its tasks, so its
+  result stays one handle per given task.
 - A build plans one construction per task id: a reference and the real task
   it names (or two references to one id) no longer conflict. The real task
   is planned when present, else one reference, chosen by instance hash.
@@ -34,8 +45,8 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   it.
 - **Needs a registry that supports references.** A reference is registered
   with a new `is_reference` flag on its registration item; an older
-  registry refuses it, and the build fails with
-  `sd.ReferencesUnsupportedError` (upgrade the registry). The flag is only
+  registry refuses it (or `allow_reference_completion`), and the build fails
+  with `sd.ReferencesUnsupportedError` (upgrade the registry). The flag is only
   sent for a reference, so builds without references are unchanged and keep
   working against an older registry.
 - An unpinned instance choice never picks an instance registered by a

@@ -69,6 +69,7 @@ def _build_create_req(
     description: str | None,
     executor_metadata: dict[str, Any] | None,
     plan_only: bool = False,
+    allow_reference_completion: bool = False,
 ) -> Request[BuildInfo]:
     # Minted here when the caller did not, so the request is the same on
     # every delivery: a create re-sent after its answer was lost then finds
@@ -90,6 +91,10 @@ def _build_create_req(
                 # older registry accepts (``BuildCreate`` forbids unknown
                 # fields, so a plan-only create there is a 422).
                 "plan_only": True if plan_only else None,
+                # Likewise, sent only when set.
+                "allow_reference_completion": (
+                    True if allow_reference_completion else None
+                ),
             }
         ),
         operation="Create build",

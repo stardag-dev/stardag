@@ -47,7 +47,12 @@ from stardag._core.instance import (
     check_serialization_stability,
     extend_path,
 )
-from stardag.exceptions import APIError, ReferenceIncompleteError, StardagError
+from stardag.exceptions import (
+    APIError,
+    ReferenceBlockedError,
+    ReferenceIncompleteError,
+    StardagError,
+)
 from stardag.registry import PlanInfo, RegistrationItem, RegistryABC
 from stardag.target._freshness import begin_observation
 
@@ -535,6 +540,8 @@ async def register_plan_aio(
         APIError: A refusal (``root_instance_conflict``,
             ``instance_conflict``, ``plan_superseded``,
             ``deployment_not_current``, ...).
+        ReferenceBlockedError: The walk holds completed task references the
+            registry reports blocked (see :func:`raise_on_blocked_references_aio`).
     """
     plan = await registry.plan_create_aio(
         build_id,
@@ -550,7 +557,34 @@ async def register_plan_aio(
         retry_failed=retry_failed,
         chunk_size=chunk_size,
     )
-    return await registry.plan_seal_aio(plan.id)
+    sealed = await registry.plan_seal_aio(plan.id)
+    if any(is_reference(t) for t in walk.order):
+        await raise_on_blocked_references_aio(registry, build_id)
+    return sealed
+
+
+async def raise_on_blocked_references_aio(
+    registry: RegistryABC, build_id: UUID
+) -> None:
+    """Fail fast on references the registry will not count as complete.
+
+    The registry completes a task from a reference's observation only when
+    no real task class registered it, or the build allows it
+    (``allow_reference_completion``); otherwise the reference member is
+    reported ``blocked`` (``reference_incomplete``) and nothing downstream
+    of it can run. Checked once, right after the static phase and before
+    any work, from the build's frontier; an older registry serves no
+    ``blocked`` list, and nothing is raised.
+
+    Raises:
+        ReferenceBlockedError: Naming each blocked reference.
+    """
+    frontier = await registry.build_get_frontier_aio(build_id)
+    blocked = [m for m in frontier.blocked if m.reason == "reference_incomplete"]
+    if blocked:
+        raise ReferenceBlockedError(
+            [(str(m.body.get("__name", "?")), m.task_id) for m in blocked]
+        )
 
 
 # -----------------------------------------------------------------------------

@@ -463,6 +463,7 @@ def _session(
     claim_config: ClaimConfig | None,
     settings: dict[str, str],
     limit_key_selector: LimitKeySelector | None,
+    allow_reference_completion: bool = False,
 ) -> ResidentSession:
     return ResidentSession(
         registry if registry is not None else registry_provider.get(),
@@ -470,6 +471,7 @@ def _session(
         claim_config=claim_config,
         settings=settings,
         limit_key_selector=limit_key_selector,
+        allow_reference_completion=allow_reference_completion,
     )
 
 
@@ -487,6 +489,7 @@ def build_sequential(
     description: str | None = None,
     max_concurrent_discover: int = 16,
     raise_on_failure: bool = True,
+    allow_reference_completion: bool = False,
 ) -> BuildSummary:
     """Build tasks sequentially, from synchronous code (for debugging).
 
@@ -521,6 +524,7 @@ def build_sequential(
             claim_config=claim_config,
             settings=checked,
             limit_key_selector=limit_key_selector,
+            allow_reference_completion=allow_reference_completion,
         ),
         runner=_SyncRunner(caller, dual_run_default),
         fail_mode=fail_mode,
@@ -612,6 +616,7 @@ async def build_sequential_aio(
     description: str | None = None,
     max_concurrent_discover: int = 16,
     raise_on_failure: bool = True,
+    allow_reference_completion: bool = False,
 ) -> BuildSummary:
     """Build tasks sequentially from async code (for debugging).
 
@@ -636,6 +641,9 @@ async def build_sequential_aio(
         max_concurrent_discover: Completion checks in flight while walking.
         raise_on_failure: In ``FAIL_FAST`` mode, re-raise the failure's
             exception (default); False returns the ``FAILURE`` summary.
+        allow_reference_completion: Accept a completed task reference's own
+            check as its task's completion, also for a task a real class
+            registered (see :func:`stardag.build`).
     """
     roots = _roots(tasks)
     registry = registry if registry is not None else registry_provider.get()
@@ -663,6 +671,7 @@ async def build_sequential_aio(
             claim_config=claim_config,
             settings=checked,
             limit_key_selector=limit_key_selector,
+            allow_reference_completion=allow_reference_completion,
         ),
         runner=_AsyncRunner(sync_run_default),
         fail_mode=fail_mode,

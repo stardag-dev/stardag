@@ -184,12 +184,14 @@ class InMemoryRegistry(
         description: str | None = None,
         executor_metadata: dict[str, Any] | None = None,
         plan_only: bool = False,
+        allow_reference_completion: bool = False,
     ) -> BuildInfo:
         self._record(
             "build_create",
             root_task_ids=list(root_task_ids),
             build_id=build_id,
             plan_only=plan_only,
+            allow_reference_completion=allow_reference_completion,
         )
         if not root_task_ids:
             raise refuse("invalid_request", "root_task_ids is required", status=422)
@@ -209,6 +211,7 @@ class InMemoryRegistry(
             created_at=now,
             last_active_at=now,
             plan_only=plan_only,
+            allow_reference_completion=allow_reference_completion,
             status="pending" if plan_only else "running",
         )
         self.builds[build_id] = build
