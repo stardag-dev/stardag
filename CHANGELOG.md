@@ -49,7 +49,10 @@ For detailed SDK migration guides, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
   An older registry refuses an item carrying the field (422), and builds
   without references send nothing new. Migration: two boolean columns,
   `NOT NULL` with default false, `task_instance.is_reference` and
-  `task.identity_provisional` (catalog-only).
+  `task.identity_provisional` (catalog-only). Finish the rollout before
+  any build registers a reference: an older server still serving would
+  misread reference rows. Rolling the image back is unsafe while any exist.
+  Task reads list a task's references after its real instances.
 
 ### UI
 

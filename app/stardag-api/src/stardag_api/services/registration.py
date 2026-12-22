@@ -16,9 +16,15 @@ Locking, which is what makes concurrent registration safe (S16):
 - Every multi-row insert is ordered by ``(task_id, instance_hash)``, so two
   chunks sharing keys meet them in the same order and cannot deadlock on
   unique-index waits.
-- ``task`` is never locked here except through ``transition_task()`` when
-  an observation changes a status, which takes ``FOR NO KEY UPDATE`` in
-  ``task_id`` order.
+- ``task`` is locked in one phase only, at the end of a chunk
+  (``registration_chunk._apply_observations``), in ``task_id`` order: the
+  overwrite of a provisional identity (a row a completed task reference
+  created, first met by a real item) and ``transition_task()`` when an
+  observation changes a status, both ``FOR NO KEY UPDATE``. Two chunks, or
+  a chunk and a claim, therefore meet the task rows they share in the same
+  order. Postgres does not promise that a multi-row statement locks in that
+  order, so a deadlock is unlikely rather than impossible, and one that
+  happens is retried at the request boundary (``retry_on_deadlock``).
 - **The build row is locked first**, before any plan or task row, by every
   registration transaction (lock order: build → plan → task rows in
   ``task_id`` order). Plan creation, sealing and the closure step take it

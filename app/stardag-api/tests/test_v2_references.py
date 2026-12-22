@@ -261,13 +261,14 @@ async def test_racing_real_registrations_over_a_provisional_row(
 
 async def test_reference_instance_cannot_turn_into_a_real_one(h: Harness):
     """One ``(scope, instance_hash)`` is a reference or not, for good: the
-    same item re-sent without the flag is 409 ``instance_body_conflict``."""
+    same item re-sent without the flag is 409 ``instance_reference_conflict``
+    (its own code: the body is the same, only the flag differs)."""
     ref = reference(item("X"))
     _, plan, _ = await referencing_build(h, ref)
     flipped = ref.model_copy(update={"is_reference": False})
     with pytest.raises(Conflict) as exc:
         await h.register(plan.id, [flipped])
-    assert exc.value.code == "instance_body_conflict"
+    assert exc.value.code == "instance_reference_conflict"
 
 
 # --------------------------------------------------------------------------
@@ -321,6 +322,27 @@ async def test_reference_member_on_a_live_claim_is_running(h: Harness):
     assert not frontier.blocked and not frontier.runnable
 
 
+async def test_claim_on_a_reference_is_refused_whatever_the_status(h: Harness):
+    """``reference_not_runnable`` is decided before every status exit: on a
+    COMPLETED task, on one another build holds a live claim on, and for the
+    holder's own execution id (no retry of a granted start to honour)."""
+    x = item("X")
+    ref = reference(x)
+    _, plan, _ = await referencing_build(h, ref)
+    assert (await h.task(x))["status"] == "completed"
+    with pytest.raises(Conflict) as exc:
+        await h.start(plan.id, ref)
+    assert exc.value.code == "reference_not_runnable"
+
+    _, other = await h.planned([x], [observed(x, False)])
+    holder = await h.start(other.id, x)
+    for execution_id in (None, holder):
+        with pytest.raises(Conflict) as exc:
+            await h.start(plan.id, ref, execution_id)
+        assert exc.value.code == "reference_not_runnable"
+    assert (await h.task(x))["execution_id"] == holder
+
+
 # --------------------------------------------------------------------------
 # Reads
 # --------------------------------------------------------------------------
@@ -359,3 +381,74 @@ async def test_reference_route_shapes(client, h: Harness):
     response = await client.get(f"/api/v2/builds/{build}/frontier")
     assert response.status_code == 200, response.text
     assert response.json()["blocked"] == []
+
+    # Invalidated by the task's own build: one blocked entry, on the wire.
+    await h.planned([x], [observed(x, False)])
+    response = await client.get(f"/api/v2/builds/{build}/frontier")
+    assert response.status_code == 200, response.text
+    (blocked,) = response.json()["blocked"]
+    assert set(blocked) == {
+        "task_id",
+        "instance_id",
+        "instance_hash",
+        "status",
+        "is_root",
+        "body",
+        "reason",
+    }
+    assert blocked["task_id"] == x.task_id
+    assert blocked["instance_hash"] == ref.instance_hash
+    assert blocked["status"] == "pending"
+    assert blocked["is_root"] is False
+    assert blocked["body"] == ref.body
+    assert blocked["reason"] == "reference_incomplete"
+
+
+async def test_task_reads_list_references_after_real_instances(
+    h: Harness, session_factory
+):
+    """A reader taking the first (newest) instance as the task's own must
+    get a real one: references come after every real instance, however new,
+    and stay listed."""
+    x = item("X")
+    await h.planned([x], [observed(x, True)])
+    ref = reference(x)
+    await referencing_build(h, ref)  # newer than the real instance
+    async with session_factory() as s:
+        task = await reads.get_task(s, ENV, x.task_id)
+    assert [i.instance_hash for i in task.instances] == [
+        x.instance_hash,
+        ref.instance_hash,
+    ]
+    assert [i.is_reference for i in task.instances] == [False, True]
+
+
+# --------------------------------------------------------------------------
+# Through /yield
+# --------------------------------------------------------------------------
+
+
+async def test_reference_in_a_yield(h: Harness):
+    """A yielded child's closure may hold a reference: it lands as through
+    ``/members`` (a flagged, expanded, edgeless instance, never scheduled),
+    and the child runs against the referenced completion. A reference item
+    that is not observed complete is refused there too."""
+    x = item("X")
+    ref = reference(x)
+    child = item("Child", upstreams=[ref])
+    parent = item("Parent")
+    build, plan = await h.planned([parent], [parent])
+    execution = await h.start(plan.id, parent)
+
+    bad = ref.model_copy(update={"observed_complete": False})
+    with pytest.raises(BadRequest) as exc:
+        await h.yield_(plan.id, parent, execution, [bad, child], [child])
+    assert exc.value.code == "reference_item_invalid"
+
+    await h.yield_(plan.id, parent, execution, [ref, child], [child])
+    instance = await h.instance(plan.deployment_id, ref)
+    assert instance is not None and instance["is_reference"] is True
+    assert (await h.task(x))["identity_provisional"] is True
+    frontier = await h.frontier(build)
+    assert task_ids(frontier.runnable) == {child.task_id}
+    assert not frontier.blocked and not frontier.discovery_jobs

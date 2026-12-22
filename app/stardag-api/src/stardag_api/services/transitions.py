@@ -308,6 +308,28 @@ class _Step(ReportSteps):
     async def claim(self) -> TransitionOutcome:
         t, eid = self.task, self.execution_id()
         assert self.plan_id is not None, "a claiming start names its plan"
+        # A completed task reference states a completion; it never produces
+        # one, so nothing claims it, whatever the task's status — decided
+        # first (design.md, "The runnable rule"). Nothing was ever granted
+        # through it, so there is no retry of a granted start to honour.
+        reference_instance = await self.session.scalar(
+            select(TaskInstance.id)
+            .join(PlanMember, PlanMember.instance_id == TaskInstance.id)
+            .where(
+                PlanMember.plan_id == self.plan_id,
+                PlanMember.task_pk == t.id,
+                TaskInstance.is_reference,
+            )
+        )
+        if reference_instance is not None:
+            raise Conflict(
+                "reference_not_runnable",
+                "the member is a completed task reference, which the registry"
+                " never runs; the referenced task must be completed by a build"
+                " of its own",
+                task_id=t.task_id,
+                instance_id=str(reference_instance),
+            )
         # The same execution retrying a granted start: a no-op, decided
         # before the plan check (S36).
         if t.execution_id == eid and self.live:
@@ -371,22 +393,6 @@ class _Step(ReportSteps):
         if member.excluded_at is not None:
             raise Conflict(
                 "member_excluded", "the member is excluded", task_id=t.task_id
-            )
-        if await self.session.scalar(
-            select(TaskInstance.is_reference).where(
-                TaskInstance.id == member.instance_id
-            )
-        ):
-            # A completed task reference states a completion; it never
-            # produces one, whatever the task's status (design.md, "The
-            # runnable rule").
-            raise Conflict(
-                "reference_not_runnable",
-                "the member is a completed task reference, which the registry"
-                " never runs; the referenced task must be completed by a build"
-                " of its own",
-                task_id=t.task_id,
-                instance_id=str(member.instance_id),
             )
         await self._check_upstreams(member.instance_id)
         full = await full_limits(

@@ -342,8 +342,9 @@ UPDATE`): every insert into `task_instance`, `plan_member`, `execution` and
 `event` takes a `FOR KEY SHARE` on the referenced `task` row through its FK,
 and `FOR UPDATE` conflicts with that while `FOR NO KEY UPDATE` does not —
 STA-51's finding, applied. Registration locks `task` only through
-`transition_task()`, when an item's observation changes a status: `FOR NO
-KEY UPDATE`, in `task_id` order (the chunk's order).
+`transition_task()`, when an item's observation changes a status, and to
+overwrite a provisional identity (a row a completed task reference created):
+`FOR NO KEY UPDATE`, in one phase, in `task_id` order (the chunk's order).
 
 Dropped from v1: `task_data`, `is_phantom`, `latest_status_scope_key`,
 `latest_commit_hash`, `latest_status_event_id`, `latest_status_build_id`
@@ -574,7 +575,8 @@ arbitration), locked in `task_id` order, and never in the same transaction as
 instance/edge/membership inserts except through the FK `KEY SHARE` locks
 STA-51 documented — the registration transaction takes no `FOR UPDATE` on
 `task` at all, and a `FOR NO KEY UPDATE` only where an observation changes a
-status (in `task_id` order, through `transition_task()`). Every composite FK in this design has its **scope** columns
+status (through `transition_task()`) or a real item overwrites a provisional
+identity, both in one `task_id`-ordered phase at the end of the chunk. Every composite FK in this design has its **scope** columns
 (`environment_id` and the keys it scopes) NOT NULL, because a PostgreSQL
 composite FK does not check a row in which any referencing column is NULL.
 The pointer columns on `task` (`claim_plan_id`, `execution_id`) and on
@@ -620,7 +622,12 @@ task itself and its id is unchanged. Two rules make that safe:
   it overwrites the four identity columns and clears the flag, with an
   `UPDATE … WHERE identity_provisional` so that of two real chunks racing
   over the row exactly one writes and the other compares against what it
-  wrote. Real-vs-real conflicts are unchanged.
+  wrote. The overwrite runs in the chunk's one `task`-lock phase, with the
+  observations' transitions, in `task_id` order. Real-vs-real conflicts are
+  unchanged.
+- **Reads.** A task's instances list its references after every real
+  instance, so a reader taking the newest instance as the task's own gets a
+  real body whenever one exists; references stay listed, flagged.
 - **Never scheduled.** The instance lands expanded with no edges, and the
   frontier and the claim never hand it out (see "The runnable rule").
 

@@ -17,12 +17,20 @@ ordinary instance and a task with its own identity. One short transaction
 under a ``lock_timeout``, so a long transaction holding either table makes
 the migration fail fast rather than queue every query behind it.
 
-Additive in both directions of a rolling deploy: an old server never reads
-or writes either column, and only a new one accepts a reference item (an
-old one refuses the unknown field at validation). Downgrade drops both
-columns; a reference instance then reads as an ordinary, expanded, edgeless
-instance of its task, which a frontier could hand out after an
-invalidation, so downgrade only with no reference instances in use.
+**Rolling deploys and rollback.** The schema change is additive: an old
+server neither reads nor writes either column, and only a new one accepts a
+reference item (an old one refuses the unknown field at validation, 422).
+But an old server does not *understand* the rows a new one writes: it would
+hand out an invalidated reference member as runnable, and compare a real
+registration against a provisional row's identity (409
+``task_identity_conflict``). So:
+
+- finish the rollout (no old instance serving) before any build registers a
+  reference; a build that uses none writes nothing old servers misread;
+- rolling the image back is unsafe while reference instances or provisional
+  task rows exist, and so is a downgrade: dropping the columns leaves a
+  reference as an ordinary, expanded, edgeless instance, which a frontier
+  hands out after an invalidation.
 
 Revision ID: 59e82cc148a0
 Revises: 5f1b7c3e9a20
