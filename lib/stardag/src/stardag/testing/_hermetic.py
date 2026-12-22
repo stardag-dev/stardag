@@ -77,6 +77,7 @@ def hermetic_stardag_config(root: Path) -> typing.Generator[StardagConfig, None,
     Yields:
         The hermetic config in effect.
     """
+    root = Path(root).absolute()  # a relative HOME would move with the cwd
     home = root / "home"
     home.mkdir(parents=True, exist_ok=True)
     target_root = root / "target-root"
