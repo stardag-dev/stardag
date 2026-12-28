@@ -940,7 +940,7 @@ wheels = [
 
 [[package]]
 name = "stardag"
-version = "0.31.0"
+version = "0.32.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
@@ -952,9 +952,9 @@ dependencies = [
     { name = "typer" },
     { name = "uuid6" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/45/04/91e22bb1b848fb1695e4fdb7b840ddad2e10e6d67ee7e3db466adb70fc67/stardag-0.31.0.tar.gz", hash = "sha256:610873945e671bab6bf807e03898e535d46223675532bc78b119b8b2c019be0a", size = 1086582, upload-time = "2026-11-28T09:37:15.782Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/93/29/6298c04c020895972f1eab29e8cd3e9a455167e36d93794989c37a5abf54/stardag-0.32.0.tar.gz", hash = "sha256:d29a45a064edd64e9184ac9d6a14bb5a027478760cd47d2674fd5fd92775afae", size = 1124868, upload-time = "2026-12-22T16:39:36.229Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c0/f3/e0a46f05687c2c88ff941b3690a5d873d630f689efce0465a2ebf1d54787/stardag-0.31.0-py3-none-any.whl", hash = "sha256:74bd0083766bb8baaa9679b44889e9faf6ab6ec7829da26f97fc5102b0d7f0f1", size = 607774, upload-time = "2026-11-28T09:37:14.258Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/21/0b1b9f200517dcc2a5ecca29dc44893ccde5a7a2ae3607a01beba4a562ae/stardag-0.32.0-py3-none-any.whl", hash = "sha256:4276dd456991896bbbeddd18682babcc6ce400b8804d62918e208132785fd3b9", size = 630795, upload-time = "2026-12-22T16:39:34.576Z" },
 ]
 
 [package.optional-dependencies]
